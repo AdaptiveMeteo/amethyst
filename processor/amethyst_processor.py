@@ -68,6 +68,9 @@ _FM_ENGINE = amethyst_config.processor_vars.get('fm_engine', 'oss')
 if _FM_ENGINE == 'rttov':
     OSS_PATH = None   # not used for RTTOV
     from processor.rttovfm.rttovFM import rttovFM
+elif _FM_ENGINE == 'helios':
+    OSS_PATH = None   # not used for HELIOS-RT
+    from processor.heliosfm.heliosFM import heliosFM
 elif amethyst_config.common_vars["fm_version"] == 2:
     OSS_PATH = path.join(ROOT_DIR, "processor", "ossfm", "v2")
     from processor.ossfm.v2.ossFM import ossFM
@@ -360,6 +363,19 @@ if __name__ == '__main__':
                       surftype   = pv.get('rttov_surftype', 1),
                       nthreads   = 1,
                       lib_path   = pv.get('rttov_lib_path', None))
+    elif _FM_ENGINE == 'helios':
+        pv = amethyst_config.processor_vars
+        # Jacobians only for the retrieved variables (ForwardModel codes:
+        # -2 emissivity, -1 skin T, 0 T, 1 H2O, 2 CO2, 3 O3)
+        _wrt = {-2: 'surface_emissivity', -1: 'skin_temperature', 0: 'temperature',
+                1: 'H2O', 2: 'CO2', 3: 'O3'}
+        oss = heliosFM(bundle_dir    = pv['helios_bundle_dir'],
+                       config_yaml   = pv['helios_config_yaml'],
+                       instrument    = pv['helios_instrument'],
+                       wrt           = [_wrt[v] for v in pv['selected_state_vector_variables']],
+                       jac_workers   = pv.get('helios_jac_workers', 8),
+                       torch_threads = pv.get('helios_torch_threads', 4),
+                       angle_type    = pv.get('helios_angle_type', 'zenith'))
     else:
         asolar  = Solar(amethyst_config.processor_vars["constant_solar_irradiance_file"])
         ahitran = Hitran(amethyst_config.processor_vars["od_file"])

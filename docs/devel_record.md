@@ -6,6 +6,34 @@ and the measured impact where available.
 
 ---
 
+## 2026-12-11 — HELIOS-RT forward-model adapter (AMETHYST 2.0, step 1)
+
+**Branch:** `devel`  **HELIOS-RT:** bundle 2.0-b2 `helios_rt_iasi_cris`,
+working copy `/mnt/miwa/ann/amethyst_helios/helios_rt_iasi_cris` (MANIFEST.md5 OK, self-test = reference, max diff 0.0).
+Run from the `ann` env (torch; numpy 1.26).
+
+New `processor/heliosfm/heliosFM.py`: `compute(indata, outdata)` as rttovFM/ossFM, `fm_engine: "helios"`,
+config `amethyst_config_iasi_helios.py` + `amethyst_iasi.yaml` in the bundle copy (H2O, CO2, O3 from the state,
+other gases from the model atmosphere).  Jacobians: bundle `jacobian_fast` (nadir) or `helios_rt.jacobian`
+(off nadir); log-gas Jacobians divided by q for ForwardModel's chain rule; emissivity-coefficient Jacobians
+assembled exactly on the HELIOS-RT nodes (dR_k/de_k x de(nu_k)/dc_i, then the node -> channel map), passed as
+`outdata['xkemis_coef']` (ForwardModel uses it when present).  torch is loaded lazily in the worker (fork safety).
+The bundle's Jacobian pool uses `spawn`: every driver script needs an `if __name__ == "__main__"` guard.
+
+| Check | Result |
+|---|---|
+| Closure vs bundle run (example profile, IASI, all Jacobians), 24 torch threads | radiance 3e-16, Jacobians <= 4e-13 relative |
+| Same, 8 torch threads | 1e-9 (CO2 Jacobian 3e-7): float32 network sums depend on the thread count |
+| FD in AMETHYST state space (central, T 0.1 K, ln q / ln O3 0.02, CO2 1 ppmv, Tskin 0.1 K, emis coef 0.02) | max\|K-FD\|/max\|K\|: T <= 6e-3, ln q <= 3e-3, CO2 <= 3e-3, ln O3 <= 6e-5, Tskin 1e-7, emis coef <= 6e-5 |
+| Timing, IASI, nadir, K call (T, H2O, CO2, O3, Tskin, emis) | 19-22 s (LW band 9.6-11.9 s); radiance-only 1.3 s |
+| Timing, IASI, 30 deg, K call | **889 s** (per-level forward-mode fallback): fast off-nadir Jacobians needed |
+
+Open: no solar term (daytime SW channels), off-nadir Jacobian speed, trace-gas source, FOV_angle convention
+(zenith vs scan), retrieval test data (`/mnt/miwa/ann/amethyst/test_data` not on jeeg).
+Pre-existing, not HELIOS: `scris_wrapper.py` labels FSR MW/SW wavenumbers with NSR guard widths (MW spacing 0.628).
+
+---
+
 ## 2026-05-16 — RTTOV LM convergence fixes
 
 **Branch:** `devel`  **Commit:** `e2f9b8b`
