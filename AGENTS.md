@@ -49,9 +49,12 @@ python processor/amethyst_processor.py [arguments]
 
 **Critical**: The `set_env.sh` script must be sourced to configure `PYTHONPATH` before running Python code.
 
-## State of Development (devel branch, latest: 9929c84)
+## State of Development (as of 9929c84, 2024)
 
-Recent work on the `devel` branch focused on **merging two postprocessor versions** and migrating to the **atmos library**:
+**Branches:** `main` only. `devel` was merged into `main` and deleted on 2026-12-11;
+do not create branches, commit on `main`.
+
+The work recorded here (then on the old `devel` branch) focused on **merging two postprocessor versions** and migrating to the **atmos library**:
 - Removed `mirto` from filenames
 - Updated function calls to use `atmos` library instead of legacy code
 - Postprocessor merge still under testing
