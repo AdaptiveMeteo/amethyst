@@ -13,10 +13,10 @@ __copyright__ = "Copyright 2024, Adaptive Meteo S.r.l."
 import os
 
 AMETHYST_PATH = os.path.dirname(os.path.realpath(__file__))
-# HELIOS-RT 2.0-b2 bundle (iasi_cris): a working copy of the delivered bundle
-# (/mnt/miwa/ann/helios_bundle/deliver_b2/helios_rt_iasi_cris, MANIFEST.md5 checked);
+# HELIOS-RT 2.0-b3 bundle (iasi_cris): a working copy of the delivered bundle
+# (/mnt/miwa/ann/helios_bundle/deliver_b3/helios_rt_iasi_cris, MANIFEST.md5 checked);
 # needs torch: run the processor from the ann env.
-HELIOS_BUNDLE = "/mnt/miwa/ann/amethyst_helios/helios_rt_iasi_cris"
+HELIOS_BUNDLE = "/mnt/miwa/ann/amethyst_helios/helios_rt_iasi_cris_b3"
 
 ### COMMON
 common_vars = {
@@ -74,10 +74,13 @@ processor_vars = {
                 # Forward model — HELIOS-RT
                 "fm_engine"            : "helios",
                 "helios_bundle_dir"    : HELIOS_BUNDLE,
-                "helios_config_yaml"   : HELIOS_BUNDLE + "/amethyst_iasi.yaml",
+                # device: cuda (amethyst_iasi.yaml = the same on the CPU). Per process about 5.5 GB of GPU memory:
+                # at most 4 AMETHYST processes (-p 4) on the 24 GB jeeg RTX 4090.
+                "helios_config_yaml"   : HELIOS_BUNDLE + "/amethyst_iasi_gpu.yaml",
                 "helios_instrument"    : "IASI",
-                # per AMETHYST worker: LBLATM Jacobian processes and torch threads
-                "helios_jac_workers"   : 8,
+                # per AMETHYST process: LBLATM Jacobian processes (CPU; off nadir ~18 CPU-s per Jacobian) and torch
+                # threads; keep processes x (jac_workers + threads) within the CPU count (jeeg 32)
+                "helios_jac_workers"   : 6,
                 "helios_torch_threads" : 4,
                 # FOV_angle convention: zenith (at the surface) | satellite (scan angle)
                 "helios_angle_type"    : "zenith",

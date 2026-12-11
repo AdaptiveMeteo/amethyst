@@ -5,7 +5,7 @@ HELIOS-RT forward model adapter (AMETHYST 2.0).
 
 Implements the compute(indata, outdata) protocol of ossFM / rttovFM so that
 ForwardModel.py can use HELIOS-RT transparently.  HELIOS-RT is taken from a
-delivered, MANIFEST-checked bundle (e.g. 2.0-b2 helios_rt_iasi_cris), used as
+delivered, MANIFEST-checked bundle (2.0-b3 or later: jacobian_fast at every view angle), used as
 it is: the code, networks, node sets and node -> channel maps of the bundle,
 the direct instrument operator, the fast (structured) node Jacobians.
 
@@ -122,15 +122,12 @@ class heliosFM(object):
             raise RuntimeError("heliosFM: channel list of the operators differs from the aux files")
 
     def close(self):
-        """shut down this process's Jacobian worker pool (JF._POOL, non-daemonic spawn processes). A forked AMETHYST
-        worker that exits without calling this hangs joining them (a multiprocessing.util.Finalize hook runs too late:
-        thread shutdown comes first), so amethyst_processor.invert_worker calls it explicitly."""
+        """shut down this process's Jacobian worker pool (helios_jac_fast.shutdown_pool: non-daemonic spawn processes).
+        A forked AMETHYST worker that exits without calling this hangs joining them (atexit does not run in a
+        multiprocessing child), so amethyst_processor.invert_worker calls it explicitly."""
         JF = getattr(self, "_JF", None)
-        if JF is None:
-            return
-        for ex in list(JF._POOL.values()):
-            ex.shutdown(wait=True, cancel_futures=True)
-        JF._POOL.clear()
+        if JF is not None:
+            JF.shutdown_pool()
 
     # ------------------------------------------------------------------
     def _profile(self, indata):
@@ -185,10 +182,8 @@ class heliosFM(object):
             self.timing = tm
             outdata["timing"] = tm
             return
-        if ang == 0.0:
-            J, rad = JF.jacobian_fast(M, prof, wrt=self.wrt, gas_units="log", workers=self.jac_workers, timing=tm)
-        else:
-            J, rad = R.jacobian(M, prof, wrt=self.wrt, angle=ang, gas_units="log")
+        J, rad = JF.jacobian_fast(M, prof, wrt=self.wrt, gas_units="log", workers=self.jac_workers, timing=tm,
+                                  angle=ang)                  # bundle >= 2.0-b3: every view angle
         ins = self.instrument
         with torch.no_grad():
             y = M.ops.channels({b: torch.as_tensor(rad[b]) for b in M.ops.bands})[ins][1].cpu().numpy()

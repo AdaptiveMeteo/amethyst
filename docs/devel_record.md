@@ -6,6 +6,33 @@ and the measured impact where available.
 
 ---
 
+## 2026-12-11 — HELIOS-RT bundle 2.0-b3: fast Jacobians at every view angle
+
+**Branch:** `main`  **HELIOS-RT:** bundle 2.0-b3 `helios_rt_iasi_cris` (aurora 1655818, E173/E174), working copy
+`/mnt/miwa/ann/amethyst_helios/helios_rt_iasi_cris_b3` (MANIFEST.md5 OK, 255 files; self-test equals the delivered
+reference, max diff 0.0 over all 29 numeric arrays). b3 = b2 networks and data; new code in helios_jac_fast,
+lblrtm_fast, lblrtm_atm_torch, helios_run. The b2 copy stays at `.../helios_rt_iasi_cris`.
+
+Adapter changes: `jacobian_fast(..., angle=)` at every view angle (the 889 s `helios_rt.jacobian` fallback is gone);
+`close()` calls `helios_jac_fast.shutdown_pool()` (b3 registers it with atexit too, but atexit does not run in a
+forked multiprocessing child, so `invert_worker` still calls it). Config: `amethyst_iasi_gpu.yaml` (device cuda),
+6 LBLATM workers and 4 torch threads per AMETHYST process.
+
+Checks (CPU, 24 torch threads):
+
+| Check | Result |
+|---|---|
+| Closure vs the bundle's own run | radiance 2.6e-16; Jacobians T 1e-10, H2O/CO2/O3 3e-9 to 7e-9, Tskin/emissivity 0 (b2: 4e-13; the b3 difference is at the float32 batch level, not followed up) |
+| FD, nadir, max\|K-FD\|/max\|K\| | T <= 6.4e-3, ln q <= 2.5e-3, CO2 <= 3.4e-3, ln O3 <= 6.4e-5, Tskin 1e-7, emissivity coef <= 5.7e-5 |
+| FD, 30 deg | T <= 7.5e-3, ln q <= 2.8e-3, CO2 <= 3.5e-3, ln O3 <= 7.2e-5, Tskin 1e-7, emissivity coef <= 6.0e-5 |
+| CPU Jacobian call | nadir 6.6-7.7 s, 30 deg 8.5 s (b2: 18 s and 889 s); radiances only 1.3 s |
+
+GPU (HELIOS-RT session E174, 4090, one profile per call): nadir 0.61 s, 30 deg 1.30 s, 5.5 GB reserved per process;
+4 processes: nadir 1.5-1.6 s each (2.5 profiles/s), 30 deg 3.5-4.1 s each (~1 profile/s, LBLATM on the CPU).
+Not yet re-timed in the AMETHYST process layout.
+
+---
+
 ## 2026-12-11 — HELIOS-RT Jacobian timing on GPU, AMETHYST process layout; worker exit fix
 
 **Branch:** `devel`  **HELIOS-RT:** bundle 2.0-b2 copy, `amethyst_iasi_gpu.yaml` (= `amethyst_iasi.yaml` with `device: cuda`).
