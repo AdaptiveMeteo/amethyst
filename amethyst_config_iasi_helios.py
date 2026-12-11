@@ -74,13 +74,14 @@ processor_vars = {
                 # Forward model — HELIOS-RT
                 "fm_engine"            : "helios",
                 "helios_bundle_dir"    : HELIOS_BUNDLE,
-                # device: cuda (amethyst_iasi.yaml = the same on the CPU). Per process about 5.5 GB of GPU memory:
-                # at most 4 AMETHYST processes (-p 4) on the 24 GB jeeg RTX 4090.
+                # device: cuda (amethyst_iasi.yaml = the same on the CPU). Per process 5.4 GB of GPU memory: at most
+                # 4 AMETHYST processes on the 24 GB jeeg RTX 4090. Measured 2026-12-11 (devel_record): run with -p 2
+                # (12 LBLATM workers + 4 threads each, ~1 profile/s off nadir); -p 4 with 6 + 4 only helps near nadir.
                 "helios_config_yaml"   : HELIOS_BUNDLE + "/amethyst_iasi_gpu.yaml",
                 "helios_instrument"    : "IASI",
                 # per AMETHYST process: LBLATM Jacobian processes (CPU; off nadir ~18 CPU-s per Jacobian) and torch
                 # threads; keep processes x (jac_workers + threads) within the CPU count (jeeg 32)
-                "helios_jac_workers"   : 6,
+                "helios_jac_workers"   : 12,
                 "helios_torch_threads" : 4,
                 # FOV_angle convention: zenith (at the surface) | satellite (scan angle)
                 "helios_angle_type"    : "zenith",
