@@ -29,7 +29,18 @@ Checks (CPU, 24 torch threads):
 
 GPU (HELIOS-RT session E174, 4090, one profile per call): nadir 0.61 s, 30 deg 1.30 s, 5.5 GB reserved per process;
 4 processes: nadir 1.5-1.6 s each (2.5 profiles/s), 30 deg 3.5-4.1 s each (~1 profile/s, LBLATM on the CPU).
-Not yet re-timed in the AMETHYST process layout.
+AMETHYST process layout (forked workers, one profile per call, whole `heliosFM.compute` incl. the channel map;
+jeeg RTX 4090, 2026-12-11, steady median of 7 calls per process):
+
+| Angle | 1 process (12 LBLATM workers, 8 threads) | 2 processes (12 + 4 each) | 4 processes (6 + 4 each) |
+|---|---|---|---|
+| 0 deg | 1.01 s (LW 0.61, MW 0.15, SW 0.13) | 1.27 s each, 1.57 profiles/s | 1.97 s each, 2.03 profiles/s |
+| 30 deg | 1.49 s (LBLATM wait 0.4 s) | 2.03 s each, 0.98 profiles/s | 4.05 s each, 0.99 profiles/s (LBLATM wait 1.3-2.6 s) |
+
+GPU memory 4.2 GB max allocated, 5.4 GB reserved per process (4 processes: 22.7 GB of 24.6). First call of a process
+2.3-3.6 s, init 2.5-3.2 s, radiances only 0.47-0.94 s. All processes exited cleanly (pool shut down by `close()`).
+Off nadir the throughput stays at ~1 profile/s from 2 to 4 processes: the LBLATM dual passes on the CPU are the
+limit, so 2 processes (12 + 4) suit mixed scan angles; 4 processes only pay at near-nadir views.
 
 ---
 
