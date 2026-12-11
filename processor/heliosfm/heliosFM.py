@@ -121,6 +121,17 @@ class heliosFM(object):
         if wn.size != self.nchan or np.max(np.abs(wn - self.cwvn)) > 1e-9:
             raise RuntimeError("heliosFM: channel list of the operators differs from the aux files")
 
+    def close(self):
+        """shut down this process's Jacobian worker pool (JF._POOL, non-daemonic spawn processes). A forked AMETHYST
+        worker that exits without calling this hangs joining them (a multiprocessing.util.Finalize hook runs too late:
+        thread shutdown comes first), so amethyst_processor.invert_worker calls it explicitly."""
+        JF = getattr(self, "_JF", None)
+        if JF is None:
+            return
+        for ex in list(JF._POOL.values()):
+            ex.shutdown(wait=True, cancel_futures=True)
+        JF._POOL.clear()
+
     # ------------------------------------------------------------------
     def _profile(self, indata):
         """AMETHYST indata -> HELIOS-RT profile dict (as helios_config.profiles builds it)."""

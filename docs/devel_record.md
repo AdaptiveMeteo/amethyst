@@ -6,6 +6,34 @@ and the measured impact where available.
 
 ---
 
+## 2026-12-11 — HELIOS-RT Jacobian timing on GPU, AMETHYST process layout; worker exit fix
+
+**Branch:** `devel`  **HELIOS-RT:** bundle 2.0-b2 copy, `amethyst_iasi_gpu.yaml` (= `amethyst_iasi.yaml` with `device: cuda`).
+jeeg RTX 4090 (24 GB), IASI, nadir, wrt T, H2O, O3, CO2, Tskin, emissivity; one profile per call as in the 1DVar;
+worker processes forked from a parent that built `heliosFM` without torch, as `amethyst_processor` does.
+
+| Setup | Jacobian call (steady) | Radiances only | GPU memory per process | Throughput |
+|---|---|---|---|---|
+| CPU, 1 process, 24 threads | 17.7–18.0 s (LW 10.3, MW 3.9, SW 3.5) | 1.15 s | – | 0.06 profiles/s |
+| GPU, 1 process, 12 LBLATM workers, 8 threads | 1.47–1.57 s (LW 0.96, MW 0.23, SW 0.22) | 0.47 s | 7.0 GB max, 9.6 GB reserved | 0.65 profiles/s |
+| GPU, 2 processes, 12 LBLATM workers + 4 threads each | 1.6–2.4 s, median 2.11 s | 0.47–0.63 s | 7.0 / 9.6 GB each, 19.4 GB total | 0.95 profiles/s |
+
+- 3 processes do not fit on a 24 GB card (9.6 GB reserved each); GPU memory, not only time, limits the number of
+  AMETHYST workers. The first Jacobian call of a process takes 2–3 s (warm-up); model init 2.5 s.
+- CPU breakdown (LW): stacked dual `nonline` 8.9 s, of which `rad_factor` 5.4 s; networks 1.2 s per band.
+  Exact speed-ups agreed with the HELIOS-RT session (rad_factor once on the base layers, cross-section cache,
+  4 tangents per network and 6 for the continuum, per-band layering off nadir) belong in aurora -> bundle 2.0-b3.
+- Off nadir still uses `helios_rt.jacobian` (889 s at 30 deg): blocks real retrievals until b3.
+
+**Bug fixed:** a forked worker that had computed Jacobians never exited. `jacobian_fast` keeps a pool of
+non-daemonic spawn processes and the worker joins its children at exit; a `multiprocessing.util.Finalize` hook runs
+too late (thread shutdown comes first). Fix: `heliosFM.close()` shuts the pool down, and the processes now run
+`invert_worker`, which calls `invert_process` and then `inverter.cx.model.close()` if the model has one
+(RTTOV/OSS unaffected). Checked in the timing test (explicit close: pool down in 0.5 s, all processes joined);
+not yet in a full AMETHYST run (test data not on jeeg).
+
+---
+
 ## 2026-12-11 — HELIOS-RT forward-model adapter (AMETHYST 2.0, step 1)
 
 **Branch:** `devel`  **HELIOS-RT:** bundle 2.0-b2 `helios_rt_iasi_cris`,

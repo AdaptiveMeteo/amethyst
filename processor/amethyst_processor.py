@@ -142,6 +142,17 @@ def read_log_file(arg_passed):
         except:
             raise ValueError('Invalid file name')
 
+def invert_worker(*args):
+    """invert_process, then release the forward model's own worker processes: HELIOS-RT keeps a pool of
+    non-daemonic Jacobian processes that would block this process at exit (it joins its children)."""
+    try:
+        invert_process(*args)
+    finally:
+        close = getattr(inverter.cx.model, 'close', None)
+        if close is not None:
+            close()
+
+
 def invert_process( nlev, proc_num, to_compute, to_write,
                    reader_is_alive, L, transformer,
                    output_vars, log_data, start_process ):
@@ -455,7 +466,7 @@ if __name__ == '__main__':
 
     L.log('Starting computation... ',1, end='')
     for i in range(min(PROCESSES_NUMBER,len(obsnum))):
-        p = Process(target=invert_process,
+        p = Process(target=invert_worker,
                     args=[nlev, i, to_compute, to_write, reader_is_alive,
                           logger(VERBOSE, LOG_FILE), transformer,
                           amethyst_config.processor_vars["output_vars"] , log_data, start_process])
