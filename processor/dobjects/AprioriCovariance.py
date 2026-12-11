@@ -3,7 +3,6 @@
 Class to retrieve a priori Covariances.
 """
 import numpy as np
-from scipy.linalg import inv
 from netCDF4 import Dataset
 import amethyst_config
 
@@ -78,23 +77,22 @@ class AprioriCovariance(object):
     def __del__(self):
         self.df.close()
 
-    def covariance_matrix(self, obs):
+    def covariance_matrix(self, obs, W=None):
         eigen = self.eigenvalues(obs)
         size = (4 * self.n_levels) + 1 + eigen
 
         Sa = np.zeros((size , size), dtype=np.float64)
         SaInv = np.zeros((size, size), dtype=np.float64)
 
-        Sa[self.n_levels*0: self.n_levels*1, self.n_levels*0: self.n_levels*1] = self.T[obs,:]
-        Sa[self.n_levels*1: self.n_levels*2, self.n_levels*1: self.n_levels*2] = self.q[obs,:]
-        Sa[self.n_levels*2: self.n_levels*3, self.n_levels*2: self.n_levels*3] = np.eye(self.n_levels, dtype=np.float64) * self.co2_std
+        n = self.n_levels
+        Sa[n*0: n*1, n*0: n*1] = self.T[obs,:]
+        Sa[n*1: n*2, n*1: n*2] = self.q[obs,:]
+        Sa[n*2: n*3, n*2: n*3] = np.eye(n, dtype=np.float64) * self.co2_std
         # PaoloS 12/04/2024: added perturbation of order 1e-6 to O3 covariance matrix
-        Sa[self.n_levels*3: self.n_levels*4, self.n_levels*3: self.n_levels*4] = self.O3[obs,:] + np.eye(self.n_levels)*1e-6
-  
-        #print("Sa O3: {}".format(self.O3[obs,:]));
+        Sa[n*3: n*4, n*3: n*4] = self.O3[obs,:] + np.eye(n)*1e-6
 
-        Sa[self.n_levels*0: self.n_levels*1, self.n_levels*1: self.n_levels*2] = self.Tq[obs,:]
-        Sa[self.n_levels*1: self.n_levels*2, self.n_levels*0: self.n_levels*1] = self.Tq[obs,:].T
+        Sa[n*0: n*1, n*1: n*2] = self.Tq[obs,:]
+        Sa[n*1: n*2, n*0: n*1] = self.Tq[obs,:].T
         Sa[-eigen - 1, -eigen - 1] = AprioriCovariance.EIGENVALUES_TCOV
         for j in range(1, eigen + 1):
             Sa[-j, -j] = self.emiss_cov[obs, eigen - j]
@@ -172,9 +170,10 @@ class covariance_matrix(object):
         [self.Sa, self.SaInv] = apriori.covariance_matrix(obs)
         self.obs = obs
 
-    def covariance_matrix(self, obs):
+    def covariance_matrix(self, obs, W=None):
         """
-        Return the in-memory object
+        Return the in-memory object.  W is accepted but ignored — regridding
+        is applied by the caller after this call returns.
         """
         if obs != self.obs:
             raise IndexError('Object initilized with obs='+repr(self.obs)+

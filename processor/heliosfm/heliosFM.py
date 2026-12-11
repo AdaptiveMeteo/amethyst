@@ -1,0 +1,246 @@
+#!/usr/bin/env python
+
+"""
+HELIOS-RT forward model adapter (AMETHYST 2.0).
+
+Implements the compute(indata, outdata) protocol of ossFM / rttovFM so that
+ForwardModel.py can use HELIOS-RT transparently.  HELIOS-RT is taken from a
+delivered, MANIFEST-checked bundle (e.g. 2.0-b2 helios_rt_iasi_cris), used as
+it is: the code, networks, node sets and node -> channel maps of the bundle,
+the direct instrument operator, the fast (structured) node Jacobians.
+
+indata convention (set by ForwardModel.py, profiles top-first):
+    temp     [nlev]        temperature, K
+    h2o      [nlev]        water vapour, kg/kg
+    o3       [nlev]        ozone, kg/kg
+    co2      [1 or nlev]   CO2, kg/kg
+    pressure [nlev]        pressure, hPa
+    tskin    scalar        skin temperature, K
+    sfgrd    [nsfgrd]      emissivity grid wavenumbers, cm-1
+    emrf     [nsfgrd, 2]   emissivity (column 0 used)
+    obsang   scalar        view angle, degrees (see angle_type)
+    lat      scalar        latitude, degrees
+    extra_gases (optional) {gas: (values top-first, unit)} for absorbers whose source
+                           is 'input' in the YAML (default: the YAML's model/constant)
+    emis_model (optional)  AMETHYST emissivity_model (SEwn, SEMF, SEvalues):
+                           when given, the emissivity-coefficient Jacobians
+                           are assembled exactly on the HELIOS-RT nodes.
+
+outdata keys filled (ossFM layout):
+    y          [nchan]            radiances, mW m-2 sr-1 (cm-1)-1
+    xkt        [4*nlev+2, nchan]  Jacobians (T | SKT | psf | WV | CO2 | O3),
+                                  per K and per kg/kg (ForwardModel applies
+                                  the log chain rule for WV and O3)
+    paxkemrf   [2, nchan]         dR/d(emissivity), spectrally uniform change
+    xkemis_coef [nchan, ncoef]    exact dR/d(emissivity coefficient), only
+                                  with indata['emis_model']
+    timing     dict               seconds of the last call
+
+torch and the bundle are loaded lazily, in the process that runs the first
+compute(): AMETHYST forks its workers after building the model, and torch
+must not be initialised before a fork.
+"""
+
+import os
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+MD, MW, MC, MO = 28.966, 18.016, 44.01, 48.0
+ORDER = ("lw", "mw", "sw")
+WRT_ALL = ("temperature", "H2O", "O3", "CO2", "skin_temperature", "surface_emissivity")
+
+
+class heliosFM(object):
+    """HELIOS-RT bundle wrapper with the ossFM compute() interface."""
+
+    def __init__(self, bundle_dir, config_yaml, instrument="IASI", wrt=WRT_ALL,
+                 jac_workers=8, torch_threads=4, angle_type="zenith", emis_dv=0.5):
+        """
+        bundle_dir  : HELIOS-RT bundle directory (a working copy, never the delivered one)
+        config_yaml : bundle YAML (may use @BUNDLE@); supplies the model atmosphere, the
+                      gases not given by AMETHYST and the run options.  Profile, surface,
+                      geometry, instruments and Jacobians are overridden here.
+        instrument  : one instrument of the bundle (IASI, CRIS, CRIS_UNAPOD)
+        wrt         : Jacobian variables (subset of WRT_ALL); the others are left zero
+        jac_workers : LBLATM worker processes of the fast Jacobians (per AMETHYST worker)
+        torch_threads: torch intra-op threads per AMETHYST worker
+        angle_type  : 'zenith' (local zenith angle at the surface) | 'satellite' (scan angle)
+        emis_dv     : spacing [cm-1] of the uniform emissivity table handed to HELIOS-RT
+        """
+        self.bundle = Path(bundle_dir).resolve()
+        self.config_yaml = Path(config_yaml).resolve()
+        self.instrument = instrument
+        self.wrt = tuple(w for w in WRT_ALL if w in wrt)
+        self.jac_workers = int(jac_workers)
+        self.torch_threads = int(torch_threads)
+        self.angle_type = angle_type
+        self.emis_dv = float(emis_dv)
+        # channel wavenumbers from the bundle operators (no torch needed)
+        self.cwvn = np.concatenate([np.load(self.bundle / "aux" / b / f"inst_{instrument}.npz")["ch"]
+                                    for b in ORDER]).astype(np.float64)
+        self.nchan = self.cwvn.size
+        self._M = None
+        self.timing = {}
+        self.wants_emis_model = True      # ForwardModel passes indata['emis_model']
+        self.compute_jacobians = True     # False: radiances only (xkt, paxkemrf zero)
+
+    # ------------------------------------------------------------------
+    def _init_model(self):
+        os.environ["HELIOS_NODE_ROOT"] = str(self.bundle / "data" / "nodes")
+        os.environ["HELIOS_XSDIR"] = str(self.bundle / "data" / "xs")
+        code = str(self.bundle / "code" / "lblrtm_permol")
+        if code not in sys.path:
+            sys.path.insert(0, code)
+        import torch
+        torch.set_num_threads(self.torch_threads)
+        import helios_config as HC
+        import helios_rt as R
+        import helios_jac_fast as JF
+        self._torch, self._HC, self._R, self._JF = torch, HC, R, JF
+
+        txt = self.config_yaml.read_text().replace("@BUNDLE@", str(self.bundle))
+        res = self.config_yaml.with_name(self.config_yaml.stem + ".amethyst.resolved.yaml")
+        res.write_text(txt)
+        cfg = HC.load(str(res), validate=False)
+        cfg["output"]["instruments"] = [self.instrument]
+        cfg["output"]["instrument_mode"] = "direct"
+        cfg["output"]["operator"] = "production"
+        cfg["geometry"]["angle_type"] = self.angle_type
+        cfg["jacobians"]["enabled"] = True
+        cfg["jacobians"]["gas_units"] = "log"
+        # the gases AMETHYST supplies; the others keep the source given in the YAML
+        for g in ("H2O", "CO2", "O3"):
+            cfg["atmosphere"]["gases"][g] = "input"
+        self._cfg = cfg
+        self._M = R.HeliosRT(cfg)
+        ch = self._M.ops.inst
+        wn = np.concatenate([ch[b, self.instrument]["ch"] for b in self._M.ops.bands])
+        if wn.size != self.nchan or np.max(np.abs(wn - self.cwvn)) > 1e-9:
+            raise RuntimeError("heliosFM: channel list of the operators differs from the aux files")
+
+    def close(self):
+        """shut down this process's Jacobian worker pool (JF._POOL, non-daemonic spawn processes). A forked AMETHYST
+        worker that exits without calling this hangs joining them (a multiprocessing.util.Finalize hook runs too late:
+        thread shutdown comes first), so amethyst_processor.invert_worker calls it explicitly."""
+        JF = getattr(self, "_JF", None)
+        if JF is None:
+            return
+        for ex in list(JF._POOL.values()):
+            ex.shutdown(wait=True, cancel_futures=True)
+        JF._POOL.clear()
+
+    # ------------------------------------------------------------------
+    def _profile(self, indata):
+        """AMETHYST indata -> HELIOS-RT profile dict (as helios_config.profiles builds it)."""
+        HC = self._HC
+        cfg = self._cfg
+        p = np.asarray(indata["pressure"], np.float64).ravel()[::-1].copy()     # surface first
+        t = np.asarray(indata["temp"], np.float64).ravel()[::-1].copy()
+        q = np.asarray(indata["h2o"], np.float64).ravel()[::-1].copy()        # kg/kg
+        o3 = np.asarray(indata["o3"], np.float64).ravel()[::-1].copy()        # kg/kg
+        co2 = np.asarray(indata["co2"], np.float64).ravel()[::-1].copy()      # kg/kg
+        if co2.size == 1:
+            co2 = np.full(p.size, co2[0])
+        for name, a in (("temperature", t), ("h2o", q), ("o3", o3), ("co2", co2)):
+            if not np.all(np.isfinite(a)) or (name != "temperature" and np.any(a <= 0.0)):
+                raise FloatingPointError(f"heliosFM: non-finite or non-positive {name}")
+        gin = {"H2O": (q * 1e3, "g/kg"),
+               "O3": (o3 * (MD / MO) * 1e6, "ppmv"),
+               "CO2": (co2 * (MD / MC) * 1e6, "ppmv")}
+        for g, (v, u) in (indata.get("extra_gases") or {}).items():       # optional {gas: (values top-first, unit)}
+            gin[g.upper()] = (np.asarray(v, np.float64).ravel()[::-1].copy(), u)
+        gases = HC._apply_gas_sources(cfg, p, gin)
+        p2, t2, gases = HC._cut_and_extend(p, t, gases, cfg)
+        prof = dict(p=p2, t=t2, z0=float(cfg["input"]["surface_altitude_km"]), gases=gases, xs=HC._xs(cfg),
+                    model=HC._model_no(cfg), latitude=float(np.asarray(indata["lat"]).ravel()[0]))
+        prof["tskin"] = float(np.asarray(indata["tskin"]).ravel()[0])
+        # emissivity: AMETHYST table -> uniform table (the production surface reader takes v1, dv from it)
+        sfgrd = np.asarray(indata["sfgrd"], np.float64).ravel()
+        emis = np.asarray(indata["emrf"], np.float64)[:, 0]
+        wn = np.arange(600.0, 2810.0 + 0.5 * self.emis_dv, self.emis_dv)
+        prof["emis"] = (wn, np.interp(wn, sfgrd, emis, left=emis[0], right=emis[-1]))
+        return prof, p.size
+
+    # ------------------------------------------------------------------
+    def compute(self, indata, outdata, dbg=False):
+        """Radiances and Jacobians of one profile; fills outdata."""
+        if self._M is None:
+            self._init_model()
+        torch, R, JF, M = self._torch, self._R, self._JF, self._M
+        t0 = time.perf_counter()
+        prof, nlev = self._profile(indata)
+        ang = float(np.asarray(indata["obsang"]).ravel()[0])
+        tm = {}
+        if not self.compute_jacobians:
+            with torch.no_grad():
+                o = M.forward(prof, angle=ang)
+            outdata["y"] = o["instrument"][self.instrument].cpu().numpy()
+            outdata["xkt"] = np.zeros((4 * nlev + 2, self.nchan), np.float64)
+            outdata["paxkemrf"] = np.zeros((2, self.nchan), np.float64)
+            outdata.pop("xkemis_coef", None)
+            tm["compute_s"] = time.perf_counter() - t0
+            self.timing = tm
+            outdata["timing"] = tm
+            return
+        if ang == 0.0:
+            J, rad = JF.jacobian_fast(M, prof, wrt=self.wrt, gas_units="log", workers=self.jac_workers, timing=tm)
+        else:
+            J, rad = R.jacobian(M, prof, wrt=self.wrt, angle=ang, gas_units="log")
+        ins = self.instrument
+        with torch.no_grad():
+            y = M.ops.channels({b: torch.as_tensor(rad[b]) for b in M.ops.bands})[ins][1].cpu().numpy()
+        # emissivity coefficients: dR_k/de_k on the nodes x de(nu_k)/dc_i, then the node -> channel map
+        em = indata.get("emis_model")
+        if em is not None and "surface_emissivity" in self.wrt:
+            SEwn = np.asarray(em.SEwn, np.float64)
+            SEMF = np.asarray(em.SEMF, np.float64)
+            SEv = np.asarray(em.SEvalues, np.float64)
+            for i in range(SEMF.shape[0]):
+                J[f"_emc{i}"] = {}
+            for b in M.ops.bands:
+                wn_n = np.asarray(M.FW.bands[b].ns.wn, np.float64)
+                e_n = np.interp(wn_n, SEwn, SEv, left=0.999, right=0.999)
+                for i in range(SEMF.shape[0]):
+                    with np.errstate(under="ignore"):         # opaque nodes: dR/de ~ 0
+                        J[f"_emc{i}"][b] = (J["surface_emissivity"][b]
+                                            * np.interp(wn_n, SEwn, SEMF[i], left=0.0, right=0.0) * e_n * (1.0 - e_n))
+        CJ = M.channel_jacobian(J)
+
+        n = nlev
+        xkt = np.zeros((4 * n + 2, self.nchan), np.float64)
+        # profile Jacobians: HELIOS-RT levels surface first (input levels first, model levels above the top after
+        # them) -> AMETHYST top-first rows; per ln(amount) -> per kg/kg
+        q = np.asarray(indata["h2o"], np.float64).ravel()
+        o3 = np.asarray(indata["o3"], np.float64).ravel()
+        co2 = np.asarray(indata["co2"], np.float64).ravel()
+        if co2.size == 1:
+            co2 = np.full(n, co2[0])
+        lev = lambda var: CJ[var][ins][:n][::-1]                                       # noqa: E731
+        if "temperature" in CJ:
+            xkt[0:n] = lev("temperature")
+        if "skin_temperature" in CJ:
+            xkt[n] = CJ["skin_temperature"][ins]
+        if "H2O" in CJ:
+            xkt[n + 2:2 * n + 2] = lev("H2O") / q[:, None]
+        if "CO2" in CJ:
+            xkt[2 * n + 2:3 * n + 2] = lev("CO2") / co2[:, None]
+        if "O3" in CJ:
+            xkt[3 * n + 2:4 * n + 2] = lev("O3") / o3[:, None]
+
+        outdata["y"] = y
+        outdata["xkt"] = xkt
+        outdata["paxkemrf"] = np.zeros((2, self.nchan), np.float64)
+        if "surface_emissivity" in CJ:
+            outdata["paxkemrf"][0] = CJ["surface_emissivity"][ins]
+        if em is not None and "surface_emissivity" in self.wrt:
+            outdata["xkemis_coef"] = np.stack([CJ[f"_emc{i}"][ins] for i in range(SEMF.shape[0])], 1)
+        else:
+            outdata.pop("xkemis_coef", None)
+        if "xkemrf" not in outdata:
+            outdata["xkemrf"] = np.zeros((1, self.nchan, 2), np.float64)
+        tm["compute_s"] = time.perf_counter() - t0
+        self.timing = tm
+        outdata["timing"] = tm

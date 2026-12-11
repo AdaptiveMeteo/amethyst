@@ -117,6 +117,10 @@ class ForwardModel(object):
         indata['azangle']   = self.cx.Solar_azimuth_angle
         indata['obslevel']  = self.cx.oss_obslevel
         indata['lat']       = self.cx.fov_latitude
+        # HELIOS-RT assembles the emissivity-coefficient Jacobians on its
+        # nodes; it needs the emissivity model (eigenvectors and values)
+        if getattr(self.model, 'wants_emis_model', False):
+            indata['emis_model'] = self.emiss
 
         self.model.compute(indata, self.outdata)
 
@@ -175,8 +179,12 @@ class ForwardModel(object):
             #print('SKT\n',jac[:, self.sks:self.ske],jac[:, self.sks:self.ske].shape)
         if SEflag:
             # Surface emissivity Jacobians
-            jcb = np.transpose(self.outdata['paxkemrf'][0, :])
-            jcb = (self.emiss.get_jacobian(self.wnF, jcb))
+            if 'xkemis_coef' in self.outdata:
+                # exact coefficient Jacobians from the model (HELIOS-RT)
+                jcb = self.outdata['xkemis_coef']
+            else:
+                jcb = np.transpose(self.outdata['paxkemrf'][0, :])
+                jcb = (self.emiss.get_jacobian(self.wnF, jcb))
             jac[:, self.ems:self.eme] = jcb[ii]
             self.cx.Kse = jcb
             #print('SE\n',jac[:, self.ems:self.eme],jac[:, self.ems:self.eme].shape)

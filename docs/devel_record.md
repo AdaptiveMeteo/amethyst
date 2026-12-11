@@ -1,0 +1,141 @@
+# AMETHYST Development Record
+
+Chronological log of significant code changes, bug fixes, and algorithmic
+improvements.  Each entry records the problem, the fix, the files affected,
+and the measured impact where available.
+
+---
+
+## 2026-12-11 — HELIOS-RT Jacobian timing on GPU, AMETHYST process layout; worker exit fix
+
+**Branch:** `devel`  **HELIOS-RT:** bundle 2.0-b2 copy, `amethyst_iasi_gpu.yaml` (= `amethyst_iasi.yaml` with `device: cuda`).
+jeeg RTX 4090 (24 GB), IASI, nadir, wrt T, H2O, O3, CO2, Tskin, emissivity; one profile per call as in the 1DVar;
+worker processes forked from a parent that built `heliosFM` without torch, as `amethyst_processor` does.
+
+| Setup | Jacobian call (steady) | Radiances only | GPU memory per process | Throughput |
+|---|---|---|---|---|
+| CPU, 1 process, 24 threads | 17.7–18.0 s (LW 10.3, MW 3.9, SW 3.5) | 1.15 s | – | 0.06 profiles/s |
+| GPU, 1 process, 12 LBLATM workers, 8 threads | 1.47–1.57 s (LW 0.96, MW 0.23, SW 0.22) | 0.47 s | 7.0 GB max, 9.6 GB reserved | 0.65 profiles/s |
+| GPU, 2 processes, 12 LBLATM workers + 4 threads each | 1.6–2.4 s, median 2.11 s | 0.47–0.63 s | 7.0 / 9.6 GB each, 19.4 GB total | 0.95 profiles/s |
+
+- 3 processes do not fit on a 24 GB card (9.6 GB reserved each); GPU memory, not only time, limits the number of
+  AMETHYST workers. The first Jacobian call of a process takes 2–3 s (warm-up); model init 2.5 s.
+- CPU breakdown (LW): stacked dual `nonline` 8.9 s, of which `rad_factor` 5.4 s; networks 1.2 s per band.
+  Exact speed-ups agreed with the HELIOS-RT session (rad_factor once on the base layers, cross-section cache,
+  4 tangents per network and 6 for the continuum, per-band layering off nadir) belong in aurora -> bundle 2.0-b3.
+- Off nadir still uses `helios_rt.jacobian` (889 s at 30 deg): blocks real retrievals until b3.
+
+**Bug fixed:** a forked worker that had computed Jacobians never exited. `jacobian_fast` keeps a pool of
+non-daemonic spawn processes and the worker joins its children at exit; a `multiprocessing.util.Finalize` hook runs
+too late (thread shutdown comes first). Fix: `heliosFM.close()` shuts the pool down, and the processes now run
+`invert_worker`, which calls `invert_process` and then `inverter.cx.model.close()` if the model has one
+(RTTOV/OSS unaffected). Checked in the timing test (explicit close: pool down in 0.5 s, all processes joined);
+not yet in a full AMETHYST run (test data not on jeeg).
+
+---
+
+## 2026-12-11 — HELIOS-RT forward-model adapter (AMETHYST 2.0, step 1)
+
+**Branch:** `devel`  **HELIOS-RT:** bundle 2.0-b2 `helios_rt_iasi_cris`,
+working copy `/mnt/miwa/ann/amethyst_helios/helios_rt_iasi_cris` (MANIFEST.md5 OK, self-test = reference, max diff 0.0).
+Run from the `ann` env (torch; numpy 1.26).
+
+New `processor/heliosfm/heliosFM.py`: `compute(indata, outdata)` as rttovFM/ossFM, `fm_engine: "helios"`,
+config `amethyst_config_iasi_helios.py` + `amethyst_iasi.yaml` in the bundle copy (H2O, CO2, O3 from the state,
+other gases from the model atmosphere).  Jacobians: bundle `jacobian_fast` (nadir) or `helios_rt.jacobian`
+(off nadir); log-gas Jacobians divided by q for ForwardModel's chain rule; emissivity-coefficient Jacobians
+assembled exactly on the HELIOS-RT nodes (dR_k/de_k x de(nu_k)/dc_i, then the node -> channel map), passed as
+`outdata['xkemis_coef']` (ForwardModel uses it when present).  torch is loaded lazily in the worker (fork safety).
+The bundle's Jacobian pool uses `spawn`: every driver script needs an `if __name__ == "__main__"` guard.
+
+| Check | Result |
+|---|---|
+| Closure vs bundle run (example profile, IASI, all Jacobians), 24 torch threads | radiance 3e-16, Jacobians <= 4e-13 relative |
+| Same, 8 torch threads | 1e-9 (CO2 Jacobian 3e-7): float32 network sums depend on the thread count |
+| FD in AMETHYST state space (central, T 0.1 K, ln q / ln O3 0.02, CO2 1 ppmv, Tskin 0.1 K, emis coef 0.02) | max\|K-FD\|/max\|K\|: T <= 6e-3, ln q <= 3e-3, CO2 <= 3e-3, ln O3 <= 6e-5, Tskin 1e-7, emis coef <= 6e-5 |
+| Timing, IASI, nadir, K call (T, H2O, CO2, O3, Tskin, emis) | 19-22 s (LW band 9.6-11.9 s); radiance-only 1.3 s |
+| Timing, IASI, 30 deg, K call | **889 s** (per-level forward-mode fallback): fast off-nadir Jacobians needed |
+
+Open: no solar term (daytime SW channels), off-nadir Jacobian speed, trace-gas source, FOV_angle convention
+(zenith vs scan), retrieval test data (`/mnt/miwa/ann/amethyst/test_data` not on jeeg).
+Pre-existing, not HELIOS: `scris_wrapper.py` labels FSR MW/SW wavenumbers with NSR guard widths (MW spacing 0.628).
+
+---
+
+## 2026-05-16 — RTTOV LM convergence fixes
+
+**Branch:** `devel`  **Commit:** `e2f9b8b`
+
+Baseline RTTOV convergence (121 IASI Arctic obs, 2022-08-08): **5.8 %** at
+|d2| < 9.21.  Three targeted fixes brought this to **79 %** at |d2| < 100,
+matching the OSS forward-model baseline (76 % at the same threshold).
+
+### Fix 1 — Q2m decoupling
+
+**Files:** `processor/rttovfm/rttovFM.py`, `processor/main/amethyst_code_main.py`
+
+RTTOV's `NearSurface.Q2m` was set to the current surface water-vapour value
+from the state vector at every forward-model call.  When RTTOV computes the
+K-matrix it perturbs the surface profile level *and* Q2m simultaneously,
+inflating the surface WV Jacobian by ~2.5×.  This caused catastrophic overshoot
+at iteration 3 of the LM loop.
+
+Fix: at the start of each retrieval (`invert()`), the first-guess surface WV is
+stored as a constant on `fm.model._nearsurface_q2m_ppmv`.  In `rttovFM.py`,
+Q2m is read from that attribute (with a fallback to the current profile value)
+instead of tracking the state vector.
+
+### Fix 2 — Standard LM step rejection
+
+**File:** `processor/main/amethyst_code_main.py`
+
+AMETHYST unconditionally accepted every LM step (`update_xhat = True` always).
+When a step made `mspo` worse, gamma was increased (×5) but the next step was
+computed from the bad position, compounding the error.
+
+Fix: standard Marquardt-Levenberg bookkeeping.  Track `xhat_best` / `mspo_best`
+across iterations.  When `mspo` increases, reject the step
+(`update_xhat = False`) and revert `xhat` to `xhat_best` so the retry at higher
+gamma starts from the best position seen so far.
+
+### Fix 3 — Adaptive step-size limiter (key fix)
+
+**File:** `processor/main/amethyst_code_main.py` — `update_solution()`
+
+Near the OE minimum (mspo ≈ 1), the forward model is weakly nonlinear and the
+linearised LM step can overshoot by ~10 K (T) or ~5 log-units (WV).  Each
+overshoot triggers a bad step → gamma × 5.  With Fix 2 in place the revert
+produces a "good" step → gamma ÷ 2.  The net per bad+good cycle is
+×5/÷2 = ×2.5, causing gamma to spiral upward until the step size totx → 0 and
+the convergence trigger d2\_trigger → 0 fires falsely, far from the true OE
+minimum.
+
+Fix: after solving the LM linear system, scale `totx` down uniformly if any T
+or WV step exceeds a threshold:
+
+| Regime | T limit | log(q) limit |
+|--------|:-------:|:------------:|
+| Normal (mspo ≥ 2) | ±15 K | ±5 |
+| Near convergence (mspo < 2) | ±5 K | ±2 |
+
+The tighter near-convergence limits prevent the linearisation overshoot,
+allowing the LM to navigate cleanly to the OE minimum instead of spiralling.
+
+### Convergence results
+
+| Run | \|d2\| < 9.21 | \|d2\| < 100 | median \|d2\| |
+|-----|:---:|:---:|:---:|
+| RTTOV baseline (no fixes) | 5.8 % | — | 166 |
+| + Q2m fix + LM rejection | 9.1 % | 34 % | 164 |
+| + Adaptive step limit | **12 %** | **79 %** | **62** |
+| OSS baseline | 44 % | 76 % | 11 |
+
+**Recommended convergence threshold for RTTOV output: |d2| < 100** (vs the
+default 9.21 used for OSS).  At this threshold RTTOV and OSS give equivalent
+acceptance rates (~79 % and ~76 % respectively).
+
+The remaining gap in median |d2| (62 vs 11) reflects residual forward-model
+nonlinearity: the step limiter prevents exact convergence to the OE gradient
+minimum, but the observation fit (mspo ≈ 1) is correct.
+
+---
