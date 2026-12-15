@@ -15,6 +15,8 @@ import sys
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 import netCDF4 as nc
 import numpy as np
 
@@ -97,7 +99,10 @@ for r, (m, lab, col) in enumerate(MODELS):
         if r == len(MODELS) - 1:
             a.set_xlabel("wavenumber [cm$^{-1}$]")
     ax[r, 0].set_ylim(-3, 3)
-ax[0, 0].legend(fontsize=7, loc="lower left")
+    h = [Patch(color="0.88", label="±1σ obs error"), Line2D([], [], color="k", lw=2, label="sonde"),
+         Line2D([], [], color="tab:green", lw=2, label="first guess"),
+         Line2D([], [], color=col, lw=2, label=f"{lab} retrieval (converged)")]
+    ax[r, 0].legend(handles=h, fontsize=7, loc="lower left")
 fig.suptitle(f"{instr.upper()}: mean residuals over {n} sonde collocations ({', '.join(scenes)})\n"
              + "\n".join(lines), fontsize=9)
 fig.tight_layout()
