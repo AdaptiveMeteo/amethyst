@@ -81,6 +81,8 @@ def scriba_f(to_write, stop_now, root_file, obsnum, nlev, nem, nselstate,
             ncq  =  rootgrp.createVariable('q',   v_tp2, dims,    fill_value = f_v)
         if output_vars["ozone"]:
             nco3  = rootgrp.createVariable('o3',  v_tp, dims,    fill_value = f_v)
+        if output_vars.get("co2"):
+            ncco2 = rootgrp.createVariable('co2', v_tp, dims,    fill_value = f_v)   # ppmv
         if output_vars['surface_temperature']:
             ncskt = rootgrp.createVariable('skt', v_tp, dims[0], fill_value = f_v)
         if output_vars['d2']:
@@ -135,13 +137,15 @@ def scriba_f(to_write, stop_now, root_file, obsnum, nlev, nem, nselstate,
                     try:
                         if output_vars['pressure']:
                             ncp[obs-STARTOBS, :] = sol['pressure']
-                        if output_vars['temperature']:
+                        if output_vars['temperature'] and 'temperature' in sol:
                             nct[obs-STARTOBS, :] = sol['temperature']
-                        if output_vars['water_vapor']:
+                        if output_vars['water_vapor'] and 'water_vapor' in sol:
                             ncq[obs-STARTOBS, :] = exp(sol['water_vapor'])*1e3
-                        if output_vars['ozone']:
+                        if output_vars['ozone'] and 'ozone' in sol:
                             nco3[obs-STARTOBS, :] = exp(sol['ozone'])*1e3
-                        if output_vars['surface_temperature']:
+                        if output_vars.get('co2') and 'co2' in sol:
+                            ncco2[obs-STARTOBS, :] = sol['co2']
+                        if output_vars['surface_temperature'] and 'surface_temperature' in sol:
                             ncskt[obs-STARTOBS] = sol['surface_temperature']
                         if output_vars['surface_emissivity_coefficients']:
                             len_sc = sol['surface_emissivity_coefficients'].size

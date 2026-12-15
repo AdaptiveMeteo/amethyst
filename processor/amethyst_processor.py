@@ -191,18 +191,24 @@ def invert_process( nlev, proc_num, to_compute, to_write,
                 L.log('Elapsed Time in the inverter for OBS '+str(obs)+' : '+
                       repr(time.time()-time_invert)+' s', 3, print_now=False)
                 time_output=time.time()
+                # solution.xhat holds only the selected variables, in the order
+                # T | H2O | CO2 | O3 (nlev each) | skin T | emissivity coefficients
+                sel = inverter.cx.variable_selection      # [SKT, T, H2O, CO2, O3]
+                xpos, blocks = 0, {}
+                for name, on in zip(('temperature', 'water_vapor', 'co2', 'ozone'), sel[1:]):
+                    if on:
+                        blocks[name] = solution.xhat[xpos:xpos+nlev]
+                        xpos += nlev
+                if sel[0]:
+                    blocks['surface_temperature'] = solution.xhat[xpos]
+                    xpos += 1
                 if output_vars["pressure"]:
                     output['pressure'] = inverter.cx.pressure_grid
-                if output_vars["temperature"]:
-                    output['temperature'] = solution.xhat[0:nlev]
-                if output_vars["water_vapor"]:
-                    output['water_vapor'] = solution.xhat[nlev:2*nlev]
-                if output_vars["ozone"]:
-                    output['ozone'] = solution.xhat[2*nlev:3*nlev]
-                if output_vars["surface_temperature"]:
-                    output['surface_temperature'] = solution.xhat[3*nlev]
+                for name in ('temperature', 'water_vapor', 'co2', 'ozone', 'surface_temperature'):
+                    if output_vars.get(name) and name in blocks:
+                        output[name] = blocks[name]
                 if 'surface_emissivity_coefficients' in output_vars:
-                    output['surface_emissivity_coefficients'] = solution.xhat[3*nlev+1:]
+                    output['surface_emissivity_coefficients'] = solution.xhat[xpos:]
                 if 'd2' in output_vars:
                     output['d2'] = solution.d2
                 if 'jacobian' in output_vars:
@@ -326,8 +332,8 @@ if __name__ == '__main__':
                         help="Define the level of verbosity")
     DBG_FILE = parser.parse_args().debug_file
 
-    # Check whether OSS FM is compiled (not applicable for RTTOV)
-    if _FM_ENGINE != 'rttov':
+    # Check whether OSS FM is compiled (not applicable for RTTOV or HELIOS-RT)
+    if OSS_PATH is not None:
         if len([x for x in listdir(OSS_PATH) if 'cpython' in x]) == 0:
             sys.exit("Compile forward model in {}".format(OSS_PATH))
 
