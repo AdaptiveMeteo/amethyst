@@ -70,7 +70,7 @@ preprocessor_vars["rundir"] = {
 processor_vars = {
                 # Instrument
                 "instrument"      : common_vars["instrument"],
-                "noise_file"      : AMETHYST_PATH + "/ancillary/instrument/iasi_obserr.nc",
+                "noise_file"      : os.environ.get("AMETHYST_NOISE_FILE", AMETHYST_PATH + "/ancillary/instrument/iasi_obserr.nc"),
                 "instr_chan_list" : AMETHYST_PATH + "/ancillary/instrument/iasi_chList.dat",
                 "od_file"         : AMETHYST_PATH + "/ancillary/forward_model/iasi_coefficients.nc",
                 "fov_file"        : common_vars['wrkdir'] + "/fov.nc",

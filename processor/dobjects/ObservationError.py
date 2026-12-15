@@ -1,19 +1,36 @@
 from numpy           import diag, identity, array, allclose, dot, abs,sum, in1d
+import numpy as np
 from netCDF4         import Dataset
 from numpy.linalg    import cholesky, LinAlgError
 from amethyst_config import processor_vars
 
 
+# Channel lists hold 1-based channel numbers (as SounderFOV reads them); the error matrices are indexed from 0.
 def create_obs_err(data_filename, indx_file = None):
     if indx_file is None:
         return ObservationError(data_filename)
     else:
         from numpy import loadtxt
-        return ObservationError(data_filename, indx = loadtxt(indx_file,dtype=int))
+        return ObservationError(data_filename, indx = loadtxt(indx_file,dtype=int) - 1)
 
 def create_obs_err_tr(data_filename, indx_file, indx_tr_file, obs_err_type='cris'):
     from numpy import loadtxt
-    return ObservationErrorTR(data_filename, loadtxt(indx_file,dtype=int), loadtxt(indx_tr_file,dtype=int))
+    return ObservationErrorTR(data_filename, loadtxt(indx_file,dtype=int) - 1, loadtxt(indx_tr_file,dtype=int) - 1)
+
+
+def _sub_error(df, indx):
+    """obs_err restricted to the channels indx, with its inverse and eigen-decomposition computed from that
+    sub-matrix (a sub-block of the stored full inverse is the inverse of the sub-matrix only for diagonal errors)"""
+    S = array(df.variables['obs_err'][:])
+    if indx is not None:
+        S = S[indx[:, None], indx]
+    if np.count_nonzero(S - np.diag(np.diag(S))) == 0:
+        d = np.diag(S).astype(np.float64)
+        return S, np.diag(1.0 / d), np.identity(d.size), d
+    S = (S + S.T) / 2
+    D, U = np.linalg.eigh(S)
+    inv = (U / D) @ U.T
+    return S, inv, U, D
 
 class SVD:
     def __init__(self, U, D, V):
@@ -48,16 +65,7 @@ class ObservationError(object):
         Initialize the ObservationError object
         """
         with Dataset(data_filename, mode='r') as df:
-            if indx is None:
-                 self.__obs_err = array(df.variables['obs_err'][:])
-                 self.__inv_obs_err = array(df.variables['inv_obs_err'][:])
-                 U = array(df.variables['obs_err_U'][:])
-                 D = array(df.variables['obs_err_D'][:])
-            else:
-                 self.__obs_err = array(df.variables['obs_err'][:])[indx[:,None],indx]
-                 self.__inv_obs_err = array(df.variables['inv_obs_err'][:])[indx[:,None],indx]
-                 U = array(df.variables['obs_err_U'][:])[indx[:,None],indx]
-                 D = array(df.variables['obs_err_D'][indx])
+            self.__obs_err, self.__inv_obs_err, U, D = _sub_error(df, indx)
             V = U.T
             self.__svd = SVD(U,D,V)
         
@@ -127,11 +135,8 @@ class ObservationErrorTR(object):
 
         
         with Dataset(data_filename, mode='r') as df:
-            self.__obs_err = array(df.variables['obs_err'][obserr_indx_tr,obserr_indx_tr])
-            self.__inv_obs_err = array(df.variables['inv_obs_err'][obserr_indx_tr,obserr_indx_tr])
+            self.__obs_err, self.__inv_obs_err, U, D = _sub_error(df, array(obserr_indx_tr))
             self.__oe_sub_indices = array([  i for i,x in enumerate(obserr_indx)  if x in obserr_indx_tr ])
-            U = array(df.variables['obs_err_U'][obserr_indx_tr,obserr_indx_tr])
-            D = array(df.variables['obs_err_D'][obserr_indx_tr])
 
             V = U.T
             self.__svd = SVD(U,D,V)
