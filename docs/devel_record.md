@@ -95,6 +95,25 @@ matrix floored at 1e-3 (max correlation change 0.10); O3 from the repaired copy.
 FOV 468 residual/sigma unchanged (HELIOS-RT LW/MW/SW 0.81/1.10/1.41, OSS 0.80/1.12/1.57); d2 HELIOS-RT 7.08 -> 1.31,
 OSS 4.18 -> 4.06. Hilo: the near-surface T departure grows from -3 to -5 K (both forward models): the radiances pull
 the lowest layer cold whatever the correlations; not an a priori-correlation effect. H2O slightly better everywhere.
+
+**CNES noise test (repaired a priori).** `cnes_obserr.py` writes the full CNES covariance (CNES_NOISE.mat,
+neighbour correlation 0.65); AMETHYST's iasi_obserr.nc is diagonal and 1.29 (LW) / 1.34 (MW) / 1.83 (SW) x CNES in
+standard deviation. Needed `771c70b` (0-based channel indices; inverse/eigen of the selected sub-matrix).
+
+| | T rms [K]: AMETHYST err / CNES (HELIOS-RT; OSS) | H2O rms 100 ln (HELIOS-RT; OSS) |
+|---|---|---|
+| Lihue 441 | 0.92 / 1.00; 0.97 / 1.04 | 44 / 45; 39 / 38 |
+| Hilo 256 | 1.68 / 1.87; 1.41 / 1.34 | 63 / 62; 62 / 65 |
+
+FOV 468 residual / CNES sigma: HELIOS-RT LW/MW/SW 1.14/1.47/1.96 (AMETHYST-error run 1.04/1.48/2.01), OSS
+1.07/1.50/2.11 (1.04/1.50/2.16). The observation error scale is not what separates the retrievals from the sondes.
+Side effect: start-up 133 s -> 4 s (the old reader loaded three full 8461 x 8461 matrices; the CNES file is
+compressed and holds obs_err only); a single-FOV HELIOS-RT retrieval now takes 17 s.
+
+**FOV 256 is land, flagged as sea.** 19.52 N 154.95 W is in Puna (Big Island); window BT 287.5 K vs 293-296 K for
+the clear ocean FOVs around it; retrieved skin T 288.3-288.5 K in every run (first guess 295.3 K). The Hilo
+near-surface T departures (-3 to -5 K) come from this surface, not from the a priori or the forward model.
+`LandOrWater` in fg.nc is not reliable near the coast.
 ---
 
 ## 2026-12-11 — HELIOS-RT bundle 2.0-b3: fast Jacobians at every view angle
