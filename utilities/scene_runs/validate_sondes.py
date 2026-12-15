@@ -1,0 +1,282 @@
+#!/usr/bin/env python
+"""Validate scene retrievals (OSS, HELIOS-RT) and their first guess against IGRA2 radiosondes.
+
+usage: validate_sondes.py RESULTS_DIR SONDE_DIR OUT_DIR [--maxdist 60]
+
+RESULTS_DIR  /mnt/miwa/ann/amethyst_retrievals: one folder per scene (SCENES below) with fg.nc and
+             {oss,helios}_scene.nc from merge_scene.py
+SONDE_DIR    IGRA2 por archives <ID>-data.txt.zip and igra2-station-list.txt
+
+Every station with a retrieved FOV within --maxdist km is used. Collocated FOV = the closest FOV that
+BOTH forward models retrieved (the closest one retrieved by the available model if only one exists).
+The sonde at the overpass is the linear time interpolation (release times) of the two soundings that
+bracket the overpass within 13 h; one sounding within 3 h is used alone.
+T compared from the surface to 10 hPa, H2O (specific humidity from dew-point depression) up to 300 hPa.
+Outputs: validation_table.txt (per sonde and pooled), validation_profiles.png (pooled mean/std of the
+departures on a common log-p grid), profiles/<scene>_<station>.png.
+"""
+import argparse
+import glob
+import io
+import os
+import zipfile
+from datetime import datetime, timedelta
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import netCDF4 as nc
+import numpy as np
+
+SCENES = [  # folder, label, overpass (UTC)
+    ("hawaii_iasi_20201120", "Hawaii IASI", datetime(2020, 11, 20, 6, 26)),
+    ("siberia_iasi_20220808", "Siberia IASI", datetime(2022, 8, 8, 13, 49)),
+    ("italy_iasi_20220715", "Italy IASI", datetime(2022, 7, 15, 9, 52)),
+    ("italy_cris_20220715", "Italy CrIS", datetime(2022, 7, 15, 11, 54)),
+    ("alaska_cris_20220820", "Arctic CrIS", datetime(2022, 8, 20, 10, 50)),
+]
+MODELS = [("oss", "OSS", "tab:orange"), ("helios", "HELIOS-RT", "tab:blue")]
+Q_TOP, T_TOP = 300.0, 10.0
+PGRID = np.exp(np.linspace(np.log(1050.0), np.log(T_TOP), 60))
+R_EARTH = 6371.0
+
+
+def dist_km(lat1, lon1, lat2, lon2):
+    p1, p2 = np.radians(lat1), np.radians(lat2)
+    a = np.sin((p2 - p1) / 2) ** 2 + np.cos(p1) * np.cos(p2) * np.sin(np.radians(lon2 - lon1) / 2) ** 2
+    return 2 * R_EARTH * np.arcsin(np.sqrt(a))
+
+
+def stations(sonde_dir):
+    st = {}
+    for ln in open(os.path.join(sonde_dir, "igra2-station-list.txt")):
+        try:
+            st[ln[:11]] = (float(ln[12:20]), float(ln[21:30]), ln[41:71].strip())
+        except ValueError:
+            pass
+    return st
+
+
+def soundings(zip_path, t0, t1):
+    """IGRA2 soundings with nominal time in [t0, t1] -> list of (release time, P, T, Q)"""
+    out = []
+    with zipfile.ZipFile(zip_path) as z:
+        txt = io.TextIOWrapper(z.open(z.namelist()[0]), encoding="ascii", errors="replace")
+        block, keep = None, False
+        for ln in txt:
+            if ln.startswith("#"):
+                if keep and block:
+                    out.append(parse(block))
+                y, mo, d, hh = int(ln[13:17]), int(ln[18:20]), int(ln[21:23]), int(ln[24:26])
+                keep = hh <= 23 and t0 <= datetime(y, mo, d, hh) <= t1
+                block = [ln] if keep else None
+            elif keep:
+                block.append(ln)
+        if keep and block:
+            out.append(parse(block))
+    return [s for s in out if s[1].size > 5]
+
+
+def parse(lines):
+    h = lines[0]
+    y, mo, d, hh = int(h[13:17]), int(h[18:20]), int(h[21:23]), int(h[24:26])
+    rel = h[27:31]
+    t0 = datetime(y, mo, d, hh)
+    t_rel = t0
+    if rel.strip() not in ("", "9999") and int(rel[:2]) <= 23:
+        t_rel = datetime(y, mo, d, int(rel[:2]), int(rel[2:]) % 60)
+        if t_rel > t0 + timedelta(hours=3):
+            t_rel -= timedelta(days=1)
+    P, T, Q = [], [], []
+    for ln in lines[1:]:
+        p, t = int(ln[9:15]), int(ln[22:27])
+        rh, dpd = int(ln[28:33]), int(ln[34:39])
+        if p < 0 or t <= -8888:
+            continue
+        pc, tc = p / 100.0, t / 10.0
+        if dpd > -8888:
+            td = tc - dpd / 10.0
+            e = 6.112 * np.exp(17.67 * td / (td + 243.5))
+        elif rh > -8888:
+            e = rh / 1000.0 * 6.112 * np.exp(17.67 * tc / (tc + 243.5))
+        else:
+            e = np.nan
+        P.append(pc); T.append(tc + 273.15); Q.append(622.0 * e / (pc - 0.378 * e))
+    P, T, Q = map(np.asarray, (P, T, Q))
+    Q = np.where(P >= Q_TOP, Q, np.nan)
+    o = np.argsort(P)[::-1]
+    P, T, Q = P[o], T[o], Q[o]
+    k = np.concatenate([[True], np.diff(P) < 0]) if P.size else np.zeros(0, bool)
+    return t_rel, P[k], T[k], Q[k]
+
+
+def on_grid(p_out, P, X):
+    ok = np.isfinite(X)
+    if ok.sum() < 2:
+        return np.full(p_out.shape, np.nan)
+    return np.interp(np.log(p_out), np.log(P[ok])[::-1], X[ok][::-1], left=np.nan, right=np.nan)
+
+
+def sonde_at(snd, t_ov, p):
+    before = [s for s in snd if s[0] <= t_ov and t_ov - s[0] <= timedelta(hours=13)]
+    after = [s for s in snd if s[0] > t_ov and s[0] - t_ov <= timedelta(hours=13)]
+    b = max(before, key=lambda s: s[0]) if before else None
+    a = min(after, key=lambda s: s[0]) if after else None
+    if b and a:
+        w = (t_ov - b[0]).total_seconds() / (a[0] - b[0]).total_seconds()
+        desc = f"{b[0]:%d %H:%M}/{a[0]:%d %H:%M} w={w:.2f}"
+        return {k: (1 - w) * on_grid(p, b[1], b[i]) + w * on_grid(p, a[1], a[i])
+                for k, i in (("t", 2), ("q", 3))}, desc
+    one = [s for s in (b, a) if s and abs((s[0] - t_ov).total_seconds()) <= 3 * 3600]
+    if one:
+        s = one[0]
+        return {"t": on_grid(p, s[1], s[2]), "q": on_grid(p, s[1], s[3])}, f"{s[0]:%d %H:%M} only"
+    return None, None
+
+
+def load(path, keys):
+    d = nc.Dataset(path)
+    return {k: np.ma.filled(d[k][:].astype(float), np.nan) for k in keys}
+
+
+def departures(prof, s, p):
+    """T [K] and 100 ln(q/q_sonde) on the profile levels, T only above T_TOP, q only below Q_TOP"""
+    dt = np.where(p >= T_TOP, prof["t"] - s["t"], np.nan)
+    dq = np.where(p >= Q_TOP, 100.0 * np.log(prof["q"] / s["q"]), np.nan)
+    return dt, dq
+
+
+def rms(x):
+    return np.sqrt(np.nanmean(x ** 2)) if np.isfinite(x).any() else np.nan
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("results"); ap.add_argument("sondes"); ap.add_argument("out")
+    ap.add_argument("--maxdist", type=float, default=60.0)
+    a = ap.parse_args()
+    os.makedirs(os.path.join(a.out, "profiles"), exist_ok=True)
+    st = stations(a.sondes)
+    zips = {os.path.basename(z)[:11]: z for z in glob.glob(os.path.join(a.sondes, "*-data.txt.zip"))}
+
+    rows, pooled, notes = [], {}, []
+    for folder, label, t_ov in SCENES:
+        D = os.path.join(a.results, folder)
+        fg = nc.Dataset(os.path.join(D, "fg.nc"))
+        atm = fg["atmospheric_components"]
+        lat = nc.Dataset(os.path.join(D, "fov.nc"))["Latitude"][:].astype(float)
+        lon = nc.Dataset(os.path.join(D, "fov.nc"))["Longitude"][:].astype(float)
+        lw = fg["surface_components"]["LandOrWater"][:]
+        res = {}
+        for tag, name, _ in MODELS:
+            f = os.path.join(D, f"{tag}_scene.nc")
+            if os.path.exists(f):
+                res[name] = load(f, ("retrieved", "p", "t", "q", "d2"))
+            else:
+                notes.append(f"{label}: no {name} results yet")
+        if not res:
+            continue
+        ok_all = np.logical_and.reduce([r["retrieved"] > 0 for r in res.values()])
+        for sid, z in sorted(zips.items()):
+            if sid not in st:
+                continue
+            slat, slon, sname = st[sid]
+            d = dist_km(slat, slon, lat, lon)
+            cand = np.where(ok_all)[0]
+            if cand.size == 0 or d[cand].min() > a.maxdist:
+                if d.min() < 300:
+                    notes.append(f"{label}: {sname} closest FOV {d.min():.0f} km > {a.maxdist:.0f} km, not used")
+                continue
+            k = cand[np.argmin(d[cand])]
+            snd = soundings(z, t_ov - timedelta(hours=14), t_ov + timedelta(hours=14))
+            p = atm["p"][k].astype(float)
+            s, sdesc = sonde_at(snd, t_ov, p)
+            if s is None:
+                notes.append(f"{label}: {sname} no sounding within 13 h (bracketing) or 3 h")
+                continue
+            profs = {"first guess": {"t": atm["T"][k].astype(float), "q": atm["q"][k].astype(float)}}
+            for name, r in res.items():
+                profs[name] = {"t": r["t"][k], "q": r["q"][k]}
+            row = dict(scene=label, station=sname, fov=k, dist=d[k], land=int(lw[k]), sonde=sdesc,
+                       d2={n: res[n]["d2"][k] for n in res})
+            fig, ax = plt.subplots(1, 2, figsize=(9, 6), sharey=True)
+            for n, pr in profs.items():
+                dt, dq = departures(pr, s, p)
+                row[n] = (rms(dt[p >= 100]), np.nanmean(dt[p >= 100]), rms(dq))
+                if len(res) == len(MODELS):   # pooled plot: only collocations with every model
+                    pooled.setdefault((label, n), []).append((on_grid(PGRID, p, dt), on_grid(PGRID, p, dq)))
+                c = {"first guess": "tab:green", "OSS": "tab:orange", "HELIOS-RT": "tab:blue"}[n]
+                ax[0].plot(dt, p, color=c, lw=1, label=n, ls="-." if n == "first guess" else "-")
+                ax[1].plot(dq, p, color=c, lw=1, ls="-." if n == "first guess" else "-")
+            for x in ax:
+                x.axvline(0, color="k", lw=0.6); x.grid(alpha=0.3)
+            ax[0].set_yscale("log"); ax[0].set_ylim(p[0] * 1.02, T_TOP * 0.9)
+            ax[0].set_ylabel("pressure [hPa]"); ax[0].set_xlabel("T − sonde [K]")
+            ax[1].set_xlabel("100 ln(q / q$_{sonde}$)"); ax[1].set_xlim(-100, 100); ax[0].legend(fontsize=8)
+            fig.suptitle(f"{label} — {sname}: FOV {k}, {d[k]:.0f} km, "
+                         f"{'land' if lw[k] else 'sea'}, sonde {sdesc}", fontsize=9)
+            fig.tight_layout()
+            fig.savefig(os.path.join(a.out, "profiles", f"{folder}_{sid}.png"), dpi=100)
+            plt.close(fig)
+            rows.append(row)
+
+    # table
+    names = ["first guess"] + [m[1] for m in MODELS]
+    L = []
+    L.append(f"Collocation: closest FOV retrieved by all available models, <= {a.maxdist:.0f} km. "
+             "T rms/bias: surface-100 hPa [K]; H2O: rms of 100 ln(q/q_sonde), surface-300 hPa")
+    hdr = f"{'scene':13s} {'station':28s} {'FOV':>5s} {'km':>5s} {'sfc':4s} {'sonde':22s}"
+    for n in names:
+        hdr += f" | {n[:11]:>11s} Trms  bias  Qrms"
+    L.append(hdr)
+    for r in rows:
+        ln = (f"{r['scene']:13s} {r['station'][:28]:28s} {r['fov']:5d} {r['dist']:5.1f} "
+              f"{'land' if r['land'] else 'sea':4s} {r['sonde']:22s}")
+        for n in names:
+            ln += (" | {:>11s} {:4.2f} {:+5.2f} {:5.0f}".format("", *r[n]) if n in r
+                   else " | {:>11s}    -     -     -".format(""))
+        L.append(ln)
+    L.append("")
+    L.append("Pooled over the sondes of each scene (mean of the per-sonde values):")
+    for folder, label, _ in SCENES:
+        rs = [r for r in rows if r["scene"] == label]
+        if not rs:
+            continue
+        ln = f"{label:13s} n={len(rs):2d}"
+        for n in names:
+            v = np.array([r[n] for r in rs if n in r])
+            ln += (f" | {n:11s} Trms {np.nanmean(v[:, 0]):4.2f} bias {np.nanmean(v[:, 1]):+5.2f} "
+                   f"Qrms {np.nanmean(v[:, 2]):4.0f}" if v.size else f" | {n:11s} -")
+        L.append(ln)
+    L.append("")
+    L += notes
+    open(os.path.join(a.out, "validation_table.txt"), "w").write("\n".join(L) + "\n")
+    print("\n".join(L))
+
+    # pooled departure profiles: all sondes of all scenes, per model, only collocations with every model
+    fig, ax = plt.subplots(1, 2, figsize=(10, 6.5), sharey=True)
+    for n in names:
+        rs = [v for (lab, m), vals in pooled.items() if m == n for v in vals]
+        if not rs:
+            continue
+        dt = np.array([v[0] for v in rs]); dq = np.array([v[1] for v in rs])
+        c = {"first guess": "tab:green", "OSS": "tab:orange", "HELIOS-RT": "tab:blue"}[n]
+        nt = np.sum(np.isfinite(dt), 0)
+        for x, dd in ((ax[0], dt), (ax[1], dq)):
+            m, sd = np.nanmean(dd, 0), np.nanstd(dd, 0)
+            good = np.sum(np.isfinite(dd), 0) >= 3
+            x.plot(np.where(good, m, np.nan), PGRID, color=c, lw=1.2, label=f"{n} mean (n≤{nt.max()})")
+            x.plot(np.where(good, sd, np.nan), PGRID, color=c, lw=0.9, ls="--", label=f"{n} std")
+    for x in ax:
+        x.axvline(0, color="k", lw=0.6); x.grid(alpha=0.3)
+    ax[0].set_yscale("log"); ax[0].set_ylim(1050, T_TOP)
+    ax[0].set_ylabel("pressure [hPa]"); ax[0].set_xlabel("T − sonde [K]")
+    ax[1].set_xlabel("100 ln(q / q$_{sonde}$)"); ax[1].set_ylim(1050, T_TOP)
+    ax[0].legend(fontsize=7)
+    fig.suptitle("Departures from radiosondes: scenes with both forward models, pooled (solid = mean, dashed = std)\n" + ", ".join(sorted({lab for lab, _ in pooled})), fontsize=10)
+    fig.tight_layout()
+    fig.savefig(os.path.join(a.out, "validation_profiles.png"), dpi=110)
+
+
+if __name__ == "__main__":
+    main()
