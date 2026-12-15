@@ -114,6 +114,13 @@ compressed and holds obs_err only); a single-FOV HELIOS-RT retrieval now takes 1
 the clear ocean FOVs around it; retrieved skin T 288.3-288.5 K in every run (first guess 295.3 K). The Hilo
 near-surface T departures (-3 to -5 K) come from this surface, not from the a priori or the forward model.
 `LandOrWater` in fg.nc is not reliable near the coast.
+
+**Hilo with FOV 279** (20.03 N 154.89 W, clear ocean, 16.2 deg, 37.6 km; window BT 293.4 K). T rms 1000-100 hPa
+(first guess 0.89 K): HELIOS-RT 0.79 / 0.95 / 0.95 K, OSS 0.84 / 0.90 / 0.91 K (AMETHYST error + repaired a priori /
+sonde a priori / CNES noise); H2O 44-51 (first guess 45). Skin T 296.3-296.7 K (first guess 299.2 K). No near-surface
+cold departure. All setups and both forward models put T +2 to +2.5 K above the sonde at 300-200 hPa, as at Hilo
+256 and Lihue 441: a common departure (candidate: radiance bias in the upper-tropospheric T channels, no bias
+correction).
 ---
 
 ## 2026-12-11 — HELIOS-RT bundle 2.0-b3: fast Jacobians at every view angle

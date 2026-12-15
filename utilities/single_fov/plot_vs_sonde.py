@@ -89,9 +89,9 @@ COL = {"HELIOS-RT": "tab:blue", "OSS": "tab:orange"}
 
 
 def style(lab):
-    """colour by forward model (label starts with HELIOS-RT / OSS), dashed when the label mentions 'repaired'"""
+    """colour by forward model (label starts with HELIOS-RT / OSS), dashed for 'repaired', dotted for 'sonde Sa'"""
     c = next((v for k, v in COL.items() if lab.startswith(k)), None)
-    return dict(color=c, ls="--" if "repaired" in lab else "-")
+    return dict(color=c, ls="--" if "repaired" in lab else (":" if "sonde Sa" in lab else "-"))
 
 fig, ax = plt.subplots(1, 4, figsize=(15, 6.5), sharey=True)
 lb = f"sonde {tb:%d %H:%M} (release)"; la = f"sonde {ta:%d %H:%M} (release)"
