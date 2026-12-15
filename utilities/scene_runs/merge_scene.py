@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """Join the outputs of run_scene.sh (TAG/TAG_sNNNNN.nc chunks and TAG/TAG_fNNNNN.nc single FOVs) into one file
-per scene and forward model, indexed by FOV over the whole scene (FOVs without a retrieval: fill values), with
+per scene and forward model, indexed by FOV over the whole scene (FOVs without a retrieval or whose inversion
+failed, written as 1e20 by the processor: NaN, retrieved = 0), with
 latitude, longitude, time, satellite zenith angle and the land/water flag of fov.nc / fg.nc.
 
 usage: merge_scene.py WRKDIR TAG [OUT]      (OUT default WRKDIR/TAG_scene.nc)
@@ -46,13 +47,18 @@ def main():
                     for dn, size in zip(v.dimensions[1:], shape[1:]):
                         dims.setdefault("_size_" + dn, size)
                 idx = (obs[ok],) + tuple(slice(0, n) for n in v.shape[1:])
-                data[k][idx] = v[:][ok]
+                x = v[:][ok]
+                if np.issubdtype(x.dtype, np.floating):
+                    x = np.where(np.abs(x) >= 1e19, np.nan, x)   # scriba fill (1e20): inversion failed
+                data[k][idx] = x
             done[obs[ok]] = True
     with nc.Dataset(out, "w") as o:
         o.createDimension("fov", nfov)
         for k in dims:
             if k.startswith("_size_"):
                 o.createDimension(k[6:], dims[k])
+        if "d2" in data:
+            done &= np.isfinite(data["d2"])   # FOVs whose inversion failed carry fill values only
         o.createVariable("retrieved", "i1", ("fov",))[:] = done.astype(np.int8)
         for k in ("Latitude", "Longitude", "Time", "Satellite_zenith_angle", "FOV_angle"):
             if k in fov.variables:

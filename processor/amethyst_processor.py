@@ -253,10 +253,10 @@ def invert_process( nlev, proc_num, to_compute, to_write,
 
                 L.log('Elapsed Time computing (inv + trans) OBS ' + str(obs) + ' : '+
                       repr(time.time()-start)+' s', 3, print_now=False)
-            except NotConvergentIteration:
+            except NotConvergentIteration as exc:
                 # traceback.print_exc(file=sys.stderr)
                 print('%%%%%%%%%%%%%%%%%% Inversion failed for FOV in OBS'+
-                      str(obs) + ' %%%%%%%%%%%%%%%%%%', file=sys.stderr)
+                      str(obs) + ' %%%%%%%%%%%%%%%%%% ' + str(exc), file=sys.stderr)
                 L.log('Wasted Time computing OBS ' + str(obs) + ': '+
                       repr(time.time()-start)+' s', 3, print_now=False)
                 output = None
