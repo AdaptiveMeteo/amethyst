@@ -1,9 +1,11 @@
 #!/usr/bin/env python
 """Plot first guess and AMETHYST retrieved profiles (T, H2O, O3, CO2) of one FOV for one or more runs.
 
-usage: plot_retrieval.py OUT.png OBS LABEL=WRKDIR [LABEL=WRKDIR ...]
-  each WRKDIR holds fg.nc, fov.nc and amethyst_out_fov<OBS>.nc (as written by run_one_fov.sh)
+usage: plot_retrieval.py OUT.png OBS LABEL=RUN [LABEL=RUN ...]
+  RUN = a WRKDIR (reads WRKDIR/amethyst_out_fov<OBS>.nc) or an output .nc file; fg.nc and fov.nc are read from the
+  directory of the first RUN (as written by run_one_fov.sh)
 """
+import os
 import sys
 import netCDF4 as nc
 import numpy as np
@@ -12,8 +14,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 out, obs = sys.argv[1], int(sys.argv[2])
-runs_arg = [a.split("=", 1) for a in sys.argv[3:]]
-w0 = runs_arg[0][1]
+runs_arg = [(lab, r if r.endswith(".nc") else f"{r}/amethyst_out_fov{obs}.nc")
+            for lab, r in (a.split("=", 1) for a in sys.argv[3:])]
+w0 = os.path.dirname(runs_arg[0][1])
 g = nc.Dataset(f"{w0}/fg.nc")["atmospheric_components"]
 f = nc.Dataset(f"{w0}/fov.nc")
 p = g["p"][obs].astype(float)
@@ -21,14 +24,17 @@ fg = {"t": g["T"][obs].astype(float), "q": g["q"][obs].astype(float),
       "o3": np.exp(g["O3"][obs].astype(float)) * 1e3, "co2": None, "skt": float(g["skT"][obs])}
 
 runs = {}
-for lab, w in runs_arg:
-    d = nc.Dataset(f"{w}/amethyst_out_fov{obs}.nc")
+for lab, fn in runs_arg:
+    d = nc.Dataset(fn)
     r = {k: np.ma.filled(d[k][0].astype(float), np.nan) for k in ("t", "q", "o3", "co2") if k in d.variables}
     r["skt"] = float(np.ma.filled(d["skt"][0], np.nan))
     r["d2"] = float(np.ma.filled(d["d2"][0], np.nan))
     r["ems"] = np.ma.filled(d["ems_coeff"][0], np.nan)
     runs[lab] = r
 
+# optional fixed styles: OSS dashed-dotted, a priori as is red-ish, repaired blue-ish
+STY = {lab: dict(color=("tab:red" if "as is" in lab else "tab:blue"), ls=("-." if "OSS" in lab else "-"))
+       for lab, _ in runs_arg if ("as is" in lab or "repaired" in lab)}
 panels = [("t", "T [K]"), ("q", "H$_2$O [g/kg]"), ("o3", "O$_3$ [g/kg]"), ("co2", "CO$_2$ [ppmv]"),
           ("t", "T − first guess [K]"), ("q", "H$_2$O / first guess")]
 fig, ax = plt.subplots(1, 6, figsize=(19, 6.5), sharey=True)
@@ -42,7 +48,7 @@ for i, (k, xl) in enumerate(panels):
         if k not in r:
             continue
         y = (r[k] - fg[k] if k == "t" else r[k] / fg[k]) if diff else r[k]
-        a.plot(y, p, lw=1.0, label=lab)
+        a.plot(y, p, lw=1.0, label=lab, **STY.get(lab, {}))
     if k == "q" and not diff:
         a.set_xscale("log")
     a.set_xlabel(xl); a.grid(alpha=0.3)

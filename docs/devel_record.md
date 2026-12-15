@@ -57,6 +57,13 @@ copy into `ancillary/forward_model/helios_rt/` (`iasi.yaml`, `iasi_gpu.yaml`); `
 temporary directory and turns off bytecode writing (worker and spawned LBLATM processes), so nothing is written into
 the bundle. The b3 copy is again identical to the delivered bundle (`diff -rq`), before and after a run. Tools folder
 renamed `utilities/single_fov`. Rerun of FOV 468 (repaired a priori): output identical (DA_Yret 7e-12).
+
+**OSS vs HELIOS-RT, FOV 468, repaired a priori.** `amethyst_config_iasi.py` (OSS) set to the same state vector (with
+CO2), `AMETHYST_WRKDIR` and CO2 output; max_iterations stays 30 (HELIOS 80). OSS: d2 4.18, skin T 298.37 K (HELIOS
+7.08, 298.21 K). T agrees above 100 hPa, including the -7.5 K at 3 hPa, so that departure is common to both forward
+models (first guess, not HELIOS-RT); below 100 hPa differences of about 1 K. OSS H2O 20-30 % drier above 100 hPa,
+both have near-surface H2O structure (OSS x1.55 near 900 hPa, HELIOS x0.6 near 830 hPa). O3 at 7 hPa: HELIOS +30 %,
+OSS +10 %. CO2 within 401-405.7 ppmv in both, different vertical structure.
 ---
 
 ## 2026-12-11 — HELIOS-RT bundle 2.0-b3: fast Jacobians at every view angle

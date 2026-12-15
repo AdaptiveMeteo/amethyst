@@ -26,7 +26,7 @@ common_vars = {
                   "fm_version" : 3,
                   "levels"     : 81,
                   "wrfdir"     : "/mnt/miwa/ann/amethyst/test_data/wrf",
-                  "wrkdir"     : "/dev/shm/amethyst_test_iasi",
+                  "wrkdir"     : os.environ.get("AMETHYST_WRKDIR", "/dev/shm/amethyst_test_iasi"),
 
                   # Arctic
                   "geobox"     : { "lonmin" : -180.0,
@@ -94,11 +94,7 @@ processor_vars = {
                 "clear_outside_diag"   : False,
 
                 # Retrieval
-                "selected_state_vector_variables" : [ -2,
-                                                      -1,
-                                                       0,
-                                                       1,
-                                                       3 ],
+                "selected_state_vector_variables" : [ -2, -1, 0, 1, 2, 3 ],   # emissivity, skin T, T, H2O, CO2, O3
                 "fix_gamma_zero"                  : 0,
                 "noise_scaling_factor"            : 1.0,
                 "chi_square_limit"                : 0.01,
@@ -118,6 +114,7 @@ processor_vars = {
                                      "temperature"                      : True,
                                      "water_vapor"                      : True,
                                      "ozone"                            : True,
+                                     "co2"                              : True,     # ppmv, when CO2 is retrieved
                                      "surface_temperature"              : True,
                                      "surface_emissivity_coefficients"  : True,
                                      "d2"                               : True,
