@@ -64,6 +64,23 @@ CO2), `AMETHYST_WRKDIR` and CO2 output; max_iterations stays 30 (HELIOS 80). OSS
 models (first guess, not HELIOS-RT); below 100 hPa differences of about 1 K. OSS H2O 20-30 % drier above 100 hPa,
 both have near-surface H2O structure (OSS x1.55 near 900 hPa, HELIOS x0.6 near 830 hPa). O3 at 7 hPa: HELIOS +30 %,
 OSS +10 %. CO2 within 401-405.7 ppmv in both, different vertical structure.
+
+**Residuals at convergence (FOV 468, repaired a priori).** rms(residual/sigma), `iasi_obserr.nc`: HELIOS-RT LW 0.81,
+MW 1.11, SW 1.45; OSS 0.80, 1.12, 1.57 (first guess 5.64/2.65/2.23 and 5.28/1.97/2.27). The IASI channel list stops at
+2031.5 cm-1 (SW = 88 channels). `plot_residuals.py`.
+
+**Radiosondes (IGRA2, USM00091285 Hilo, USM00091165 Lihue; 00 and 12 UTC, linear in time to 06:25).** Repaired
+a priori. Sonde humidity not used above 300 hPa.
+
+| | FOV | T rms 1000-100 hPa [K]: fg / HELIOS-RT / OSS | H2O rms 100 ln(x/sonde), sfc-300 hPa: fg / HELIOS / OSS |
+|---|---|---|---|
+| Hilo | 256 (sea, 17.7 deg, 25 km) | 0.76 / 1.68 / 1.41 | 56 / 63 / 62 |
+| Lihue | 441 (sea, 41.0 deg, 62 km) | 0.83 / 0.92 / 0.97 | 35 / 44 / 39 |
+
+HELIOS-RT and OSS depart from the sondes the same way at almost every level, so the departures come from the
+retrieval setup (a priori, observation error, no bias correction), not from the forward model. Hilo: near-surface T
+2.5-3.3 K colder than the sonde, 300-200 hPa about +2 K (first guess -2 K). Lihue: H2O 30-55 % drier at 600-400 hPa.
+`plot_vs_sonde.py`.
 ---
 
 ## 2026-12-11 — HELIOS-RT bundle 2.0-b3: fast Jacobians at every view angle
