@@ -42,6 +42,7 @@ must not be initialised before a fork.
 """
 
 import os
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -59,8 +60,8 @@ class heliosFM(object):
     def __init__(self, bundle_dir, config_yaml, instrument="IASI", wrt=WRT_ALL,
                  jac_workers=8, torch_threads=4, angle_type="zenith", emis_dv=0.5):
         """
-        bundle_dir  : HELIOS-RT bundle directory (a working copy, never the delivered one)
-        config_yaml : bundle YAML (may use @BUNDLE@); supplies the model atmosphere, the
+        bundle_dir  : HELIOS-RT bundle directory, used read-only (a working copy, never the delivered one)
+        config_yaml : AMETHYST run YAML for HELIOS-RT (ancillary/forward_model/helios_rt, may use @BUNDLE@); supplies the model atmosphere, the
                       gases not given by AMETHYST and the run options.  Profile, surface,
                       geometry, instruments and Jacobians are overridden here.
         instrument  : one instrument of the bundle (IASI, CRIS, CRIS_UNAPOD)
@@ -96,15 +97,21 @@ class heliosFM(object):
             sys.path.insert(0, code)
         import torch
         torch.set_num_threads(self.torch_threads)
+        # the bundle is used read-only: no __pycache__ in it, here (networks are imported later) and in the
+        # spawned LBLATM workers (they inherit the environment)
+        sys.dont_write_bytecode = True
+        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
         import helios_config as HC
         import helios_rt as R
         import helios_jac_fast as JF
         self._torch, self._HC, self._R, self._JF = torch, HC, R, JF
 
+        # resolve @BUNDLE@ in a private temporary file: nothing is written into the bundle or the AMETHYST tree
         txt = self.config_yaml.read_text().replace("@BUNDLE@", str(self.bundle))
-        res = self.config_yaml.with_name(self.config_yaml.stem + ".amethyst.resolved.yaml")
-        res.write_text(txt)
-        cfg = HC.load(str(res), validate=False)
+        with tempfile.TemporaryDirectory(prefix="amethyst_heliosrt_") as tmp:
+            res = Path(tmp) / (self.config_yaml.stem + ".resolved.yaml")
+            res.write_text(txt)
+            cfg = HC.load(str(res), validate=False)
         cfg["output"]["instruments"] = [self.instrument]
         cfg["output"]["instrument_mode"] = "direct"
         cfg["output"]["operator"] = "production"

@@ -1,0 +1,61 @@
+# AMETHYST run configuration for HELIOS-RT (read by processor/heliosfm/heliosFM.py). It belongs to AMETHYST:
+# the HELIOS-RT bundle stays exactly as delivered. @BUNDLE@ = helios_bundle_dir of the AMETHYST config.
+# Profile, surface, geometry, instrument and Jacobians are set by the adapter per call; H2O, CO2, O3 come from
+# the AMETHYST state, the other gases from this file. Written for bundle 2.0-b3 (IASI, CRIS, CRIS_UNAPOD).
+# device: cuda.
+run:
+  name: amethyst
+  output_dir: /tmp/amethyst_heliosrt   # nothing is written here by heliosFM
+  device: cuda
+  bands: [lw, mw, sw]
+input:
+  format: text
+  files: [example_profile.txt]
+  columns:
+    pressure: {name: p, units: hPa}
+    temperature: {name: t, units: K}
+    H2O: {name: h2o, units: g/kg}
+    CO2: {name: co2, units: ppmv}
+    O3: {name: o3, units: ppmv}
+    N2O: {name: n2o, units: ppmv}
+    CO: {name: co, units: ppmv}
+    CH4: {name: ch4, units: ppmv}
+    SO2: {name: so2, units: ppmv}
+    NO2: {name: no2, units: ppmv}
+    O2: {name: o2, units: ppmv}
+    NO: {name: no, units: ppmv}
+  surface_altitude_km: 0.0
+  latitude_deg: 45.0
+atmosphere:
+  model: us_standard
+  gases:
+    H2O: input
+    CO2: input
+    O3: input
+    N2O: model
+    CO: model
+    CH4: model
+    SO2: model
+    NO2: model
+    O2: model
+    NO: model
+surface:
+  emissivity: 0.98
+  skin_temperature: 285.69
+geometry:
+  view_angles_deg: [0.0]
+networks:
+  registry: @BUNDLE@/networks
+  code: @BUNDLE@/code/HELIOS_permol_k
+output:
+  operator: production
+  instrument_mode: direct
+  instruments: [IASI, CRIS, CRIS_UNAPOD]
+  aux_dir: @BUNDLE@/aux
+  mono_basis: none
+  units: both
+  format: npz
+jacobians:
+  enabled: true
+  wrt: [temperature, H2O, O3, CO2, skin_temperature, emissivity]
+  gas_units: log

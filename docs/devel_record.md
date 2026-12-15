@@ -26,7 +26,7 @@ as `helios_angle_type: zenith` assumes. `fg.nc` has T, q, O3, skin T, surface pr
 The diagonals are too small for their neighbouring covariances. `apriori_generator.py` (J C J^T regridding,
 zero blocks between source and climatology levels) cannot produce this file, so the defect is upstream (file dated
 April 2024). `ancillary/atmosphere/arctic_apriori.nc` O3 is also indefinite (3 negative eigenvalues, min -0.30).
-`utilities/helios/repair_apriori.py` writes a repaired copy: eigenvalues floored at 1e-4 x largest, then rescaled to
+`utilities/single_fov/repair_apriori.py` writes a repaired copy: eigenvalues floored at 1e-4 x largest, then rescaled to
 the original variances (relative change median: T 9 %, q 28 %, O3 0.4 %).
 
 **Fixes (`45d7997`).**
@@ -39,7 +39,7 @@ the original variances (relative change median: T 9 %, q 28 %, O3 0.4 %).
   diagonal in level.
 - Known: the processor keeps waiting if the writer process dies at start-up (bad `-o`, which must be a bare file name).
 
-**Retrievals, FOV 468** (23.1 N 153.7 W, ocean, cloud fraction 0, 1.3 deg); `utilities/helios/run_one_fov.sh`,
+**Retrievals, FOV 468** (23.1 N 153.7 W, ocean, cloud fraction 0, 1.3 deg); `utilities/single_fov/run_one_fov.sh`,
 `plot_retrieval.py`. 2.5 min each, 133 s of it HELIOS-RT start-up.
 
 | a priori | d2 | skin T [K] (first guess 298.96) |
@@ -51,6 +51,12 @@ As is: T -6.5 K at the lowest level and H2O spikes x0.55-x1.55 at 700-300 hPa, w
 Repaired: smooth, H2O within -10/+10 %. Both agree above 300 hPa: T -7.5 K at 3 hPa and +2 K near 50 hPa, O3 +30 %
 at 7 hPa, CO2 within -4/+1 ppmv (oscillating, uncorrelated a priori). Stratospheric T departure not yet explained.
 
+
+**Dependency direction (user: "AMETHYST should use HELIOS-RT").** AMETHYST's HELIOS-RT run YAMLs moved from the bundle
+copy into `ancillary/forward_model/helios_rt/` (`iasi.yaml`, `iasi_gpu.yaml`); `heliosFM` resolves `@BUNDLE@` in a
+temporary directory and turns off bytecode writing (worker and spawned LBLATM processes), so nothing is written into
+the bundle. The b3 copy is again identical to the delivered bundle (`diff -rq`), before and after a run. Tools folder
+renamed `utilities/single_fov`. Rerun of FOV 468 (repaired a priori): output identical (DA_Yret 7e-12).
 ---
 
 ## 2026-12-11 — HELIOS-RT bundle 2.0-b3: fast Jacobians at every view angle

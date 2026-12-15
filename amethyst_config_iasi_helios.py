@@ -15,7 +15,7 @@ import os
 AMETHYST_PATH = os.path.dirname(os.path.realpath(__file__))
 # HELIOS-RT 2.0-b3 bundle (iasi_cris): a working copy of the delivered bundle
 # (/mnt/miwa/ann/helios_bundle/deliver_b3/helios_rt_iasi_cris, MANIFEST.md5 checked);
-# needs torch: run the processor from the ann env.
+# used read-only; needs torch: run the processor from the ann env.
 HELIOS_BUNDLE = "/mnt/miwa/ann/amethyst_helios/helios_rt_iasi_cris_b3"
 
 ### COMMON
@@ -74,10 +74,11 @@ processor_vars = {
                 # Forward model — HELIOS-RT
                 "fm_engine"            : "helios",
                 "helios_bundle_dir"    : HELIOS_BUNDLE,
-                # device: cuda (amethyst_iasi.yaml = the same on the CPU). Per process 5.4 GB of GPU memory: at most
+                # AMETHYST's own HELIOS-RT run YAML (the bundle stays as delivered); device: cuda
+                # (helios_rt/iasi.yaml = the same on the CPU). Per process 5.4 GB of GPU memory: at most
                 # 4 AMETHYST processes on the 24 GB jeeg RTX 4090. Measured 2026-12-11 (devel_record): run with -p 2
                 # (12 LBLATM workers + 4 threads each, ~1 profile/s off nadir); -p 4 with 6 + 4 only helps near nadir.
-                "helios_config_yaml"   : HELIOS_BUNDLE + "/amethyst_iasi_gpu.yaml",
+                "helios_config_yaml"   : AMETHYST_PATH + "/ancillary/forward_model/helios_rt/iasi_gpu.yaml",
                 "helios_instrument"    : "IASI",
                 # per AMETHYST process: LBLATM Jacobian processes (CPU; off nadir ~18 CPU-s per Jacobian) and torch
                 # threads; keep processes x (jac_workers + threads) within the CPU count (jeeg 32)
