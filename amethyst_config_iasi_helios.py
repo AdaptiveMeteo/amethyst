@@ -78,7 +78,7 @@ processor_vars = {
                 # (helios_rt/iasi.yaml = the same on the CPU). Per process 5.4 GB of GPU memory: at most
                 # 4 AMETHYST processes on the 24 GB jeeg RTX 4090. Measured 2026-12-11 (devel_record): run with -p 2
                 # (12 LBLATM workers + 4 threads each, ~1 profile/s off nadir); -p 4 with 6 + 4 only helps near nadir.
-                "helios_config_yaml"   : AMETHYST_PATH + "/ancillary/forward_model/helios_rt/iasi_gpu.yaml",
+                "helios_config_yaml"   : os.environ.get("AMETHYST_HELIOS_YAML", AMETHYST_PATH + "/ancillary/forward_model/helios_rt/iasi_gpu.yaml"),
                 "helios_instrument"    : "IASI",
                 # per AMETHYST process: LBLATM Jacobian processes (CPU; off nadir ~18 CPU-s per Jacobian) and torch
                 # threads; keep processes x (jac_workers + threads) within the CPU count (jeeg 32)
@@ -100,7 +100,7 @@ processor_vars = {
 
                 # State Vector
                 "constant_pressure"                    : {"units":"mb",   "value":1013},
-                "constant_co2"                         : {"units":"ppmv", "value":405.0},
+                "constant_co2"                         : {"units":"ppmv", "value":float(os.environ.get("AMETHYST_CO2", 405.0))},
                 "constant_co2_std"                     : {"units":"ppmv", "value":16.0},
                 "constant_skt_std"                     : {"units":"K",    "value":3.0},
                 "constant_inflation_surface_emiss_cov" : {"units":1,"value":1},
@@ -111,7 +111,7 @@ processor_vars = {
                 "clear_outside_diag"   : False,
 
                 # Retrieval
-                "selected_state_vector_variables" : [ -2, -1, 0, 1, 2, 3 ],   # emissivity, skin T, T, H2O, CO2, O3
+                "selected_state_vector_variables" : [int(v) for v in os.environ.get("AMETHYST_STATE_VARS", "-2,-1,0,1,2,3").split(",")],   # emissivity, skin T, T, H2O, CO2, O3
                 "fix_gamma_zero"                  : 0,
                 "noise_scaling_factor"            : 1.0,
                 "chi_square_limit"                : 0.01,
