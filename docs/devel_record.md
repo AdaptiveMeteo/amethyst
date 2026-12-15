@@ -6,6 +6,53 @@ and the measured impact where available.
 
 ---
 
+## 2026-12-15 — First HELIOS-RT retrievals: IASI 2020-11-20, a priori check, CO2 output fix
+
+**Branch:** `main`  **Commits:** `45d7997` (processor), this commit (tools)  **HELIOS-RT:** bundle 2.0-b3 copy, GPU.
+
+**Data.** `/mnt/galaxy/amethyst/iasi/20201120_062454/mirto/` (`fov.nc`, `fg.nc`, `apriori.nc`): IASI 2020-11-20
+06:25 UTC, 13-28 N 165-148 W, 692 FOVs, all at night (solar zenith 121-136 deg), 685 over water.
+`FOV_angle` = `Satellite_zenith_angle` (1.3-58.3 deg, beyond the IASI scan range): zenith angle at the surface,
+as `helios_angle_type: zenith` assumes. `fg.nc` has T, q, O3, skin T, surface pressure on 81 levels, no other gases.
+
+**A priori check.** The T, q and O3 covariances are exactly symmetric in every FOV but not positive definite in any:
+
+| | negative eigenvalues per FOV | most negative (FOV 0) | where | \|r\| > 1 entries (FOV 0) |
+|---|---|---|---|---|
+| T | 15 | -2.4 K^2 (largest 28) | 1010-830 hPa | 286, up to 1.93 |
+| q | 7 | -0.87 (largest 4.7) | 375-220 hPa | 158, up to 2.37 |
+| O3 | 1 | -0.0013 | 430-330 hPa | 8, up to 1.04 |
+
+The diagonals are too small for their neighbouring covariances. `apriori_generator.py` (J C J^T regridding,
+zero blocks between source and climatology levels) cannot produce this file, so the defect is upstream (file dated
+April 2024). `ancillary/atmosphere/arctic_apriori.nc` O3 is also indefinite (3 negative eigenvalues, min -0.30).
+`utilities/helios/repair_apriori.py` writes a repaired copy: eigenvalues floored at 1e-4 x largest, then rescaled to
+the original variances (relative change median: T 9 %, q 28 %, O3 0.4 %).
+
+**Fixes (`45d7997`).**
+- `amethyst_processor.invert_process`: output blocks taken from `solution.xhat` by the selected variables. The fixed
+  offsets assumed no CO2: with CO2 retrieved, "ozone" was CO2 (exp(405) overflow in `scriba`) and skin T and
+  emissivity were shifted by nlev. The OSS-compiled check now runs only when OSS is used (it stopped HELIOS runs).
+- `scriba`: `co2` output (ppmv); profile fields written only when present.
+- `amethyst_config_iasi_helios.py`: state vector emissivity, skin T, T, H2O, CO2, O3 (`[-2, -1, 0, 1, 2, 3]`);
+  working directory from `AMETHYST_WRKDIR`. Note: `constant_co2_std` (16) is used as a variance (sd 4 ppmv),
+  diagonal in level.
+- Known: the processor keeps waiting if the writer process dies at start-up (bad `-o`, which must be a bare file name).
+
+**Retrievals, FOV 468** (23.1 N 153.7 W, ocean, cloud fraction 0, 1.3 deg); `utilities/helios/run_one_fov.sh`,
+`plot_retrieval.py`. 2.5 min each, 133 s of it HELIOS-RT start-up.
+
+| a priori | d2 | skin T [K] (first guess 298.96) |
+|---|---|---|
+| as is | 26.6 | 298.21 |
+| repaired | 7.08 | 298.21 |
+
+As is: T -6.5 K at the lowest level and H2O spikes x0.55-x1.55 at 700-300 hPa, where the matrices are indefinite.
+Repaired: smooth, H2O within -10/+10 %. Both agree above 300 hPa: T -7.5 K at 3 hPa and +2 K near 50 hPa, O3 +30 %
+at 7 hPa, CO2 within -4/+1 ppmv (oscillating, uncorrelated a priori). Stratospheric T departure not yet explained.
+
+---
+
 ## 2026-12-11 — HELIOS-RT bundle 2.0-b3: fast Jacobians at every view angle
 
 **Branch:** `main`  **HELIOS-RT:** bundle 2.0-b3 `helios_rt_iasi_cris` (aurora 1655818, E173/E174), working copy
