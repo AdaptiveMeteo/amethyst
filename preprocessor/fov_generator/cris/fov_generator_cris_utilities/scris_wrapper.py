@@ -94,8 +94,11 @@ class SCrISWrapper(object):
 
         LOGGER.debug('Generating wavenumbers')
         low_wavenumbers    = np.linspace(650 - 0.625*2, 1095 + 0.625*2, reallw_dim)
-        medium_wavenumbers = np.linspace(1210 - 1.25*2, 1750 + 1.25*2,  realmw_dim)
-        height_wavenumbers = np.linspace(2155 - 2.50*2, 2550 + 2.50*2,  realsw_dim)
+        # Guard channels: 2 per band side; spacing is 0.625 cm-1 in all bands for
+        # FSR, 1.25 (MW) and 2.5 (SW) cm-1 for NSR
+        dmw, dsw = (1.25, 2.50) if mode == 'NSR' else (0.625, 0.625)
+        medium_wavenumbers = np.linspace(1210 - dmw*2, 1750 + dmw*2,  realmw_dim)
+        height_wavenumbers = np.linspace(2155 - dsw*2, 2550 + dsw*2,  realsw_dim)
 
             
         # Remove the first and the last two channels

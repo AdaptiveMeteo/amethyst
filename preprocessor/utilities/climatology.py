@@ -419,7 +419,9 @@ class ClimatologyGrid(Profile):
                     # Save the profiles on the first guess object
                     first_guess.pressure_levels[obs, :] = p.pressure[:]
                     first_guess.temperature[obs, :]     = p.temperature[:]
-                    first_guess.water_vapour[obs, :]    = p.water_vapor[:]
-                    first_guess.ozone[obs, :]           = p.ozone[:]
+                    # Processor convention (processor/dobjects/FirstGuess.py):
+                    # q in g/kg, O3 as log(kg/kg)
+                    first_guess.water_vapour[obs, :]    = p.water_vapor[:] * 1e3
+                    first_guess.ozone[obs, :]           = np.log(p.ozone[:])
                     first_guess.skin_temperature[obs]   = skin_temperature
                     first_guess.surface_pressure[obs]   = surface_pressure

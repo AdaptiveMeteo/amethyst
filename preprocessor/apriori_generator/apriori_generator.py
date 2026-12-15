@@ -41,6 +41,7 @@ from preprocessor.utilities.climatology import ClimatologyGrid
 from preprocessor.apriori_generator.apriori_generator_utilities.source_apriori_tools import scale_apriori_covariance
 from utilities.geometry import min_distance_indx, dist_on_earth
 from amethyst_config    import common_vars, preprocessor_vars
+from preprocessor.fg_generator.fg_generator_utilities.gfs_file import is_gfs_source
 
 __author__     = 'Paolo Scaccia <paolo.scaccia@adaptivemeteo.com>'
 __copyright__  = "Copyright 2023, AdaptiveMeteo S.r.l."
@@ -184,20 +185,31 @@ def main():
                 reverse_apriori_source_pressure = source_file.groups[ATMGROUP].variables[PRESSVAR][::-1]
                 
                 # Split fg pressure grid into source and climatology levels
-                reverse_fg_source_pressure = np.copy(pressure_grid[:,:n_source_lev])[:,::-1]
-                reverse_ozone_pressure     = np.copy(pressure_grid)[:,::-1]
-                pressure_grid              = pressure_grid[:,n_source_lev:] # new climatology levels
+                # (per FOV: fg_source_pressure[i] and fg_climatology_pressure[i])
+                full_pressure = np.array(pressure_grid)
 
                 # Read Source Static Covariances
                 static_covariances = {}
                 for mol in ['T', 'q', 'T_q','O3']:
                     static_covariances[mol] = source_file.groups[ATMGROUP].groups[COVGROUP].variables[mol][0,:,:]
-            # Open the source file and check consistency with 
-            # number of levels of the source apriori covariance matrix
-            with Dataset(argv.source, 'r') as source_file:
-                if source_file.dimensions['bottom_top'].size != n_source_lev:
-                    LOG.error('Source apriori file and source file have a different number of pressure levels.')
-                    return 3
+            if is_gfs_source(argv.source):
+                # GFS source: the number of source levels changes with the
+                # surface pressure. The static covariance is used on every fg
+                # level inside its pressure range, climatology above.
+                p_static_min = float(np.min(reverse_apriori_source_pressure))
+                n_src_fov = np.sum(full_pressure >= p_static_min, axis=1).astype(int)
+                LOG.info('GFS source: {} to {} levels from the static covariance'
+                         ''.format(n_src_fov.min(), n_src_fov.max()))
+            else:
+                # Open the source file and check consistency with
+                # number of levels of the source apriori covariance matrix
+                with Dataset(argv.source, 'r') as source_file:
+                    if source_file.dimensions['bottom_top'].size != n_source_lev:
+                        LOG.error('Source apriori file and source file have a different number of pressure levels.')
+                        return 3
+                n_src_fov = np.full(full_pressure.shape[0], n_source_lev, dtype=int)
+            fg_source_pressure      = [full_pressure[i, :n][::-1] for i, n in enumerate(n_src_fov)]  # reversed
+            fg_climatology_pressure = [full_pressure[i, n:]       for i, n in enumerate(n_src_fov)]
                 
         except:
             LOG.error('Read of the source apriori failed!')
@@ -358,14 +370,15 @@ def main():
                         reverse_top_covariance = np.diag(precision[::-1]**2)
                         rescaled_top_covariance  = scale_apriori_covariance( reverse_top_covariance, 
                                                                              np.log(climatology.pressure)[::-1],
-                                                                             np.log(pressure_grid[i])[::-1])[::-1,::-1]
-                        output_tables[mol][i, n_source_lev:,n_source_lev:] = rescaled_top_covariance
+                                                                             np.log(fg_climatology_pressure[i])[::-1])[::-1,::-1]
+                        n_src = n_src_fov[i]
+                        output_tables[mol][i, n_src:,n_src:] = rescaled_top_covariance
 
                         # Use the rescaled source apriori covariance for bottom levels (T and q)
                         matrix = scale_apriori_covariance( static_covariances[mol][::-1,::-1], 
                                                            np.log(reverse_apriori_source_pressure),
-                                                           np.log(reverse_fg_source_pressure[i]))[::-1,::-1] 
-                        output_tables[mol][i, :n_source_lev,:n_source_lev] = matrix
+                                                           np.log(fg_source_pressure[i]))[::-1,::-1] 
+                        output_tables[mol][i, :n_src,:n_src] = matrix
                        
                 else:
                     # Otherwise just use the climatology precision
@@ -378,9 +391,10 @@ def main():
             if argv.source_apriori is not None:
                 # If the source apriori covariance is given 
                 # use it also for the Temperature-Water Vapor covariance
-                output_tables['T_q'][i, :n_source_lev, :n_source_lev] = scale_apriori_covariance( static_covariances['T_q'][::-1,::-1], 
+                n_src = n_src_fov[i]
+                output_tables['T_q'][i, :n_src, :n_src] = scale_apriori_covariance( static_covariances['T_q'][::-1,::-1], 
                                                                                                   np.log(reverse_apriori_source_pressure), 
-                                                                                                  np.log(reverse_fg_source_pressure[i]))[::-1,::-1]
+                                                                                                  np.log(fg_source_pressure[i]))[::-1,::-1]
 
         # Set variable units
         output_tables['T'].units  = 'K'

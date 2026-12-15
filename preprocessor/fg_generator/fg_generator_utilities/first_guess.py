@@ -259,10 +259,10 @@ class NetcdfAtmosphericFirstGuess(AtmosphericFirstGuess):
             create_var_in_atm(TEMPERATURE, 'K', min=0., max=5000.)
 
             # Save water vapour
-            create_var_in_atm(WATERVAPOUR, 'kg/kg', min = 0., max = 1.0)
+            create_var_in_atm(WATERVAPOUR, 'g/kg', min = 0., max = 1000.0)
 
             # Save ozone
-            create_var_in_atm(OZONE, 'kg/kg', min=0., max=1)
+            create_var_in_atm(OZONE, 'log(kg/kg)', min=-100., max=0.)
 
             # Save skin temperature
             create_var_in_atm(SKINTEMPERATURE, 'K', dims=(FOVNUM,),

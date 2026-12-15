@@ -21,6 +21,7 @@ from sys import exit as sysexit
 
 from utilities.geometry  import min_distance_indx, dist_on_earth
 from preprocessor.fg_generator.fg_generator_utilities.wrf_file  import WrfFile
+from preprocessor.fg_generator.fg_generator_utilities.gfs_file  import GfsGridFile, is_gfs_source
 
 __author__ = 'Stefano Piani <stefano.piani@exact-lab.it>'
 __copyright__ = "Copyright 2016, eXact-lab and Paolo Antonelli"
@@ -68,6 +69,15 @@ class SourceFile(object):
 
     def __init__(self, wrf_file):
         self.path             = wrf_file
+        if path.exists(self.path) and is_gfs_source(self.path):
+            # NOAA JRR NWPGFS-GRID files (directory or single file)
+            gfs = GfsGridFile(self.path)
+            self.times    = gfs.times
+            self.wrf_file = gfs
+            self.skin_temperature = None
+            self.surface_pressure = None
+            self.get_closest_timestep = gfs.get_closest_timestep
+            return
         if not path.exists(self.path):
             raise ValueError('File {} does not exist'.format(self.path))
         if not path.isfile(self.path):
@@ -137,4 +147,4 @@ class SourceFile(object):
         return profile
     
     def get_closest_timestep(self, time):
-        return np.argmin(self.times - time) 
+        return np.argmin(np.abs(self.times - time))
