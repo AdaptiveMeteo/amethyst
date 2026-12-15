@@ -86,6 +86,13 @@ for lab, fn in runs:
     ret[lab] = {k: np.ma.filled(d[k][0].astype(float), np.nan) for k in ("t", "q")}
 
 COL = {"HELIOS-RT": "tab:blue", "OSS": "tab:orange"}
+
+
+def style(lab):
+    """colour by forward model (label starts with HELIOS-RT / OSS), dashed when the label mentions 'repaired'"""
+    c = next((v for k, v in COL.items() if lab.startswith(k)), None)
+    return dict(color=c, ls="--" if "repaired" in lab else "-")
+
 fig, ax = plt.subplots(1, 4, figsize=(15, 6.5), sharey=True)
 lb = f"sonde {tb:%d %H:%M} (release)"; la = f"sonde {ta:%d %H:%M} (release)"
 li = f"sonde at {t_ov:%H:%M} (time interp., w={w:.2f})"
@@ -96,7 +103,7 @@ for k, i, xl in (("t", 0, "T [K]"), ("q", 2, "H$_2$O [g/kg]")):
     a.plot(si[k], p, color="k", lw=1.2, label=li)
     a.plot(fg[k], p, color="tab:green", lw=0.9, ls="-.", label="first guess")
     for lab, r in ret.items():
-        a.plot(r[k], p, color=COL.get(lab), lw=1.0, label=lab)
+        a.plot(r[k], p, lw=1.0, label=lab, **style(lab))
     a.set_xlabel(xl); a.grid(alpha=0.3)
     if k == "q":
         a.set_xscale("log")
@@ -105,7 +112,8 @@ for k, i, xl in (("t", 0, "T [K]"), ("q", 2, "H$_2$O [g/kg]")):
     b.axvline(0, color="k", lw=0.6)
     for lab, r in [("first guess", fg)] + list(ret.items()):
         y = r[k] - si[k] if k == "t" else 100.0 * (r[k] / si[k] - 1.0)
-        b.plot(y, p, lw=1.0, color=COL.get(lab, "tab:green"), ls="-." if lab == "first guess" else "-", label=lab)
+        st = dict(color="tab:green", ls="-.") if lab == "first guess" else style(lab)
+        b.plot(y, p, lw=1.0, label=lab, **st)
     b.plot(sb[k] - si[k] if k == "t" else 100.0 * (sb[k] / si[k] - 1.0), p, color="0.6", lw=0.8, ls=":")
     b.plot(sa[k] - si[k] if k == "t" else 100.0 * (sa[k] / si[k] - 1.0), p, color="0.6", lw=0.8, ls="--")
     b.set_xlabel("T − sonde [K]" if k == "t" else "H$_2$O − sonde [%]"); b.grid(alpha=0.3)

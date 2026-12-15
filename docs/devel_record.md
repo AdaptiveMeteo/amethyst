@@ -81,6 +81,20 @@ HELIOS-RT and OSS depart from the sondes the same way at almost every level, so 
 retrieval setup (a priori, observation error, no bias correction), not from the forward model. Hilo: near-surface T
 2.5-3.3 K colder than the sonde, 300-200 hPa about +2 K (first guess -2 K). Lihue: H2O 30-55 % drier at 600-400 hPa.
 `plot_vs_sonde.py`.
+
+**A priori from Hawaii sondes (`utilities/single_fov/apriori_from_sondes.py`).** Variances kept from the file; T, ln q
+and T-ln q correlations from IGRA2 Hilo + Lihue, Oct-Dec 2010-2025 (5934 soundings, anomalies from the station /
+month / hour mean), T for p >= 20 hPa, ln q for p >= 300 hPa, Gaussian in ln p above (L_T 0.28, L_q 0.25), joint
+matrix floored at 1e-3 (max correlation change 0.10); O3 from the repaired copy. Built for FOVs 256, 441, 468.
+
+| | T rms [K]: repaired / sonde Sa (HELIOS-RT; OSS) | H2O rms 100 ln: repaired / sonde Sa (HELIOS-RT; OSS) |
+|---|---|---|
+| Hilo 256 | 1.68 / 2.26; 1.41 / 2.24 | 63 / 58; 62 / 56 |
+| Lihue 441 | 0.92 / 0.89; 0.97 / 0.99 | 44 / 42; 39 / 37 |
+
+FOV 468 residual/sigma unchanged (HELIOS-RT LW/MW/SW 0.81/1.10/1.41, OSS 0.80/1.12/1.57); d2 HELIOS-RT 7.08 -> 1.31,
+OSS 4.18 -> 4.06. Hilo: the near-surface T departure grows from -3 to -5 K (both forward models): the radiances pull
+the lowest layer cold whatever the correlations; not an a priori-correlation effect. H2O slightly better everywhere.
 ---
 
 ## 2026-12-11 — HELIOS-RT bundle 2.0-b3: fast Jacobians at every view angle
