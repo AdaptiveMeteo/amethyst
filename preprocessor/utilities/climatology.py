@@ -33,6 +33,7 @@ __maintainer__ = "Paolo Scaccia"
 __email__      = "paolo.scaccia@adaptivemeteo.com"
 
 log = logging.getLogger(__name__)
+MAX_LOG_O3_PREC = 1.0   # cap of the climatology ozone sd in log(kg/kg): the static covariances have 0.14-0.79
 
 class ClimatologyReadingError(Exception):
     pass
@@ -116,6 +117,10 @@ class ClimatologyGrid(Profile):
                     self.ozone_precision  = ozone_file['mm_O3_prec'][:]/self.ozone # log( kg/kg )
                     #self.ozone_precision  = ozone_file['mm_O3_prec'][:] # log( kg/kg )
                     self.ozone_precision[ self.ozone_precision < 0] = (ozone_file['mm_apriori_O3_prec'][:]/self.ozone)[self.ozone_precision < 0]
+                    # prec/value is the log(kg/kg) sd; where the climatology ozone is ~0 (mesosphere, polar
+                    # lower troposphere) it reaches 1e6 and the retrieval overflows exp(log O3): cap it (2026-12-16)
+                    self.ozone_precision = np.ma.filled(np.ma.masked_invalid(self.ozone_precision), MAX_LOG_O3_PREC)
+                    self.ozone_precision = np.minimum(self.ozone_precision, MAX_LOG_O3_PREC)
 
                     
         except Exception as e:
