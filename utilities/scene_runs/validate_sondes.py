@@ -134,8 +134,15 @@ def on_grid(p_out, P, X):
     return np.interp(np.log(p_out), np.log(P[ok])[::-1], X[ok][::-1], left=np.nan, right=np.nan)
 
 
-def sonde_at(snd, t_ov, p):
-    """sonde at the overpass on levels p -> ({t, q}, short description, [(release time, weight), ...])"""
+def sonde_at(snd, t_ov, p, mode="interp", near_h=3.0):
+    """sonde at the overpass on levels p -> ({t, q}, short description, [(release time, weight), ...])
+    mode interp: linear time interpolation of the two soundings that bracket the overpass;
+    mode nearest: the closest sounding alone if within near_h hours, else as interp"""
+    if mode == "nearest" and snd:
+        c = min(snd, key=lambda s: abs((s[0] - t_ov).total_seconds()))
+        if abs((c[0] - t_ov).total_seconds()) <= near_h * 3600:
+            return ({"t": on_grid(p, c[1], c[2]), "q": on_grid(p, c[1], c[3])}, f"{c[0]:%d %H:%M} nearest",
+                    [(c[0], 1.0)])
     before = [s for s in snd if s[0] <= t_ov and t_ov - s[0] <= timedelta(hours=13)]
     after = [s for s in snd if s[0] > t_ov and s[0] - t_ov <= timedelta(hours=13)]
     b = max(before, key=lambda s: s[0]) if before else None
@@ -232,6 +239,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("results"); ap.add_argument("sondes"); ap.add_argument("out")
     ap.add_argument("--maxdist", type=float, default=60.0)
+    ap.add_argument("--sonde", choices=("interp", "nearest"), default="interp",
+                    help="interp: time interpolation of the bracketing soundings; "
+                         "nearest: closest sounding within 3 h (else interp)")
+    ap.add_argument("--only", default=None, help="comma-separated IGRA station ids to process")
     a = ap.parse_args()
     os.makedirs(os.path.join(a.out, "profiles"), exist_ok=True)
     st = stations(a.sondes)
@@ -258,7 +269,7 @@ def main():
             continue
         ok_all = np.logical_and.reduce([r["retrieved"] > 0 for r in res.values()])
         for sid, z in sorted(zips.items()):
-            if sid not in st:
+            if sid not in st or (a.only and sid not in a.only.split(",")):
                 continue
             slat, slon, sname = st[sid]
             d = dist_km(slat, slon, lat, lon)
@@ -269,12 +280,13 @@ def main():
                 continue
             k = cand[np.argmin(d[cand])]
             snd = soundings(z, t_ov - timedelta(hours=14), t_ov + timedelta(hours=14))
-            p = atm["p"][k].astype(float)
-            s, sdesc, sinfo = sonde_at(snd, t_ov, p)
+            p = np.ma.filled(atm["p"][k].astype(float), np.nan)
+            s, sdesc, sinfo = sonde_at(snd, t_ov, p, a.sonde)
             if s is None:
                 notes.append(f"{label}: {sname} no sounding within 13 h (bracketing) or 3 h")
                 continue
-            profs = {"first guess": {"t": atm["T"][k].astype(float), "q": atm["q"][k].astype(float)}}
+            profs = {"first guess": {"t": np.ma.filled(atm["T"][k].astype(float), np.nan),
+                                     "q": np.ma.filled(atm["q"][k].astype(float), np.nan)}}
             for name, r in res.items():
                 profs[name] = {"t": r["t"][k], "q": r["q"][k]}
             row = dict(scene=label, station=sname, fov=k, dist=d[k], land=int(lw[k]), sonde=sdesc,
@@ -366,7 +378,8 @@ def main():
             fig.suptitle(f"{label} — {sname} ({slat:.2f}°N, {slon:.2f}°E)\n"
                          f"Overpass {t_ov:%d %b %Y %H:%M} UTC.  Sonde release(s): {times}\n"
                          f"Collocated FOV {k}: {d[k]:.1f} km from the station, "
-                         f"{'land' if lw[k] else 'sea'}; departures = profile − sonde interpolated to the overpass time",
+                         f"{'land' if lw[k] else 'sea'}; departures = profile − "
+                         + ("sonde interpolated to the overpass time" if len(sinfo) > 1 else "single sonde"),
                          fontsize=9)
             fig.tight_layout()
             fig.savefig(os.path.join(a.out, "profiles", f"{folder}_{sid}.png"), dpi=110)
