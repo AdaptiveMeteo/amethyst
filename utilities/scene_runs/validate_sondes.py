@@ -39,6 +39,21 @@ MODELS = [("oss", "OSS", "tab:orange"), ("helios", "HELIOS-RT", "tab:blue")]
 Q_TOP, T_TOP = 300.0, 10.0
 PGRID = np.exp(np.linspace(np.log(1050.0), np.log(T_TOP), 60))
 R_EARTH = 6371.0
+COAST = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                     "ancillary", "maps", "coast_gshhs_i.npz")   # GSHHS intermediate coastlines (lon, lat)
+
+
+def coastlines(ax, box):
+    """draw the GSHHS coastline segments that touch box = (lon0, lon1, lat0, lat1)"""
+    if not os.path.exists(COAST):
+        return
+    c = np.load(COAST)
+    xy, n = c["xy"], c["n"]
+    lon0, lon1, lat0, lat1 = box
+    for seg in np.split(xy, np.cumsum(n)[:-1]):
+        if (seg[:, 0].max() >= lon0 and seg[:, 0].min() <= lon1 and seg[:, 1].max() >= lat0
+                and seg[:, 1].min() <= lat1):
+            ax.plot(seg[:, 0], seg[:, 1], color="0.25", lw=0.6, zorder=1)
 
 
 def dist_km(lat1, lon1, lat2, lon2):
@@ -118,6 +133,7 @@ def on_grid(p_out, P, X):
 
 
 def sonde_at(snd, t_ov, p):
+    """sonde at the overpass on levels p -> ({t, q}, short description, [(release time, weight), ...])"""
     before = [s for s in snd if s[0] <= t_ov and t_ov - s[0] <= timedelta(hours=13)]
     after = [s for s in snd if s[0] > t_ov and s[0] - t_ov <= timedelta(hours=13)]
     b = max(before, key=lambda s: s[0]) if before else None
@@ -125,13 +141,14 @@ def sonde_at(snd, t_ov, p):
     if b and a:
         w = (t_ov - b[0]).total_seconds() / (a[0] - b[0]).total_seconds()
         desc = f"{b[0]:%d %H:%M}/{a[0]:%d %H:%M} w={w:.2f}"
-        return {k: (1 - w) * on_grid(p, b[1], b[i]) + w * on_grid(p, a[1], a[i])
-                for k, i in (("t", 2), ("q", 3))}, desc
+        return ({k: (1 - w) * on_grid(p, b[1], b[i]) + w * on_grid(p, a[1], a[i])
+                 for k, i in (("t", 2), ("q", 3))}, desc, [(b[0], 1 - w), (a[0], w)])
     one = [s for s in (b, a) if s and abs((s[0] - t_ov).total_seconds()) <= 3 * 3600]
     if one:
         s = one[0]
-        return {"t": on_grid(p, s[1], s[2]), "q": on_grid(p, s[1], s[3])}, f"{s[0]:%d %H:%M} only"
-    return None, None
+        return ({"t": on_grid(p, s[1], s[2]), "q": on_grid(p, s[1], s[3])}, f"{s[0]:%d %H:%M} only",
+                [(s[0], 1.0)])
+    return None, None, None
 
 
 def load(path, keys):
@@ -168,7 +185,7 @@ def main():
         atm = fg["atmospheric_components"]
         lat = nc.Dataset(os.path.join(D, "fov.nc"))["Latitude"][:].astype(float)
         lon = nc.Dataset(os.path.join(D, "fov.nc"))["Longitude"][:].astype(float)
-        lw = fg["surface_components"]["LandOrWater"][:]
+        lw = np.asarray(fg["surface_components"]["LandOrWater"][:]).astype(int)
         res = {}
         for tag, name, _ in MODELS:
             f = os.path.join(D, f"{tag}_scene.nc")
@@ -192,7 +209,7 @@ def main():
             k = cand[np.argmin(d[cand])]
             snd = soundings(z, t_ov - timedelta(hours=14), t_ov + timedelta(hours=14))
             p = atm["p"][k].astype(float)
-            s, sdesc = sonde_at(snd, t_ov, p)
+            s, sdesc, sinfo = sonde_at(snd, t_ov, p)
             if s is None:
                 notes.append(f"{label}: {sname} no sounding within 13 h (bracketing) or 3 h")
                 continue
@@ -201,24 +218,75 @@ def main():
                 profs[name] = {"t": r["t"][k], "q": r["q"][k]}
             row = dict(scene=label, station=sname, fov=k, dist=d[k], land=int(lw[k]), sonde=sdesc,
                        d2={n: res[n]["d2"][k] for n in res})
-            fig, ax = plt.subplots(1, 2, figsize=(9, 6), sharey=True)
+            fig = plt.figure(figsize=(14, 6.3))
+            gs = fig.add_gridspec(1, 3, width_ratios=[1, 1, 1.15])
+            ax = [fig.add_subplot(gs[0])]
+            ax.append(fig.add_subplot(gs[1], sharey=ax[0]))
             for n, pr in profs.items():
                 dt, dq = departures(pr, s, p)
                 row[n] = (rms(dt[p >= 100]), np.nanmean(dt[p >= 100]), rms(dq))
                 if len(res) == len(MODELS):   # pooled plot: only collocations with every model
                     pooled.setdefault((label, n), []).append((on_grid(PGRID, p, dt), on_grid(PGRID, p, dq)))
                 c = {"first guess": "tab:green", "OSS": "tab:orange", "HELIOS-RT": "tab:blue"}[n]
-                ax[0].plot(dt, p, color=c, lw=1, label=n, ls="-." if n == "first guess" else "-")
+                lab = f"{n}: T rms {row[n][0]:.2f} K, bias {row[n][1]:+.2f} K; q rms {row[n][2]:.0f} %"
+                ax[0].plot(dt, p, color=c, lw=1, label=lab, ls="-." if n == "first guess" else "-")
                 ax[1].plot(dq, p, color=c, lw=1, ls="-." if n == "first guess" else "-")
             for x in ax:
                 x.axvline(0, color="k", lw=0.6); x.grid(alpha=0.3)
             ax[0].set_yscale("log"); ax[0].set_ylim(p[0] * 1.02, T_TOP * 0.9)
             ax[0].set_ylabel("pressure [hPa]"); ax[0].set_xlabel("T − sonde [K]")
-            ax[1].set_xlabel("100 ln(q / q$_{sonde}$)"); ax[1].set_xlim(-100, 100); ax[0].legend(fontsize=8)
-            fig.suptitle(f"{label} — {sname}: FOV {k}, {d[k]:.0f} km, "
-                         f"{'land' if lw[k] else 'sea'}, sonde {sdesc}", fontsize=9)
+            ax[0].axhline(100, color="0.5", lw=0.6, ls=":"); ax[1].axhline(Q_TOP, color="0.5", lw=0.6, ls=":")
+            ax[1].set_xlabel("100 ln(q / q$_{sonde}$)"); ax[1].set_xlim(-100, 100)
+            ax[1].tick_params(labelleft=False)
+            ax[0].legend(fontsize=7, loc="upper left")
+            # map: FOVs coloured by surface type (draws the coast), retrieved FOVs, station, collocated FOV
+            m = fig.add_subplot(gs[2])
+            box = (lon.min() - 0.7, lon.max() + 0.7, lat.min() - 0.7, lat.max() + 0.7)
+            coastlines(m, box)
+            m.scatter(lon[ok_all], lat[ok_all], s=7, color="tab:cyan", lw=0, alpha=0.6, zorder=2,
+                      label="retrieved FOVs")
+            m.scatter(lon[~ok_all], lat[~ok_all], s=9, marker="x", color="0.55", lw=0.6, zorder=2,
+                      label="FOV not retrieved")
+            first = True
+            for sid2 in zips:
+                if sid2 in st and sid2 != sid:
+                    y2, x2, _ = st[sid2]
+                    if box[0] <= x2 <= box[1] and box[2] <= y2 <= box[3]:
+                        m.plot(x2, y2, "^", color="0.35", ms=5, mfc="none", mew=0.8, zorder=3,
+                               label="other sonde stations" if first else None)
+                        first = False
+            m.plot([slon, lon[k]], [slat, lat[k]], "k-", lw=0.8, zorder=4)
+            m.plot(lon[k], lat[k], "o", ms=9, mfc="none", mec="crimson", mew=1.6, zorder=5,
+                   label=f"collocated FOV {k} ({d[k]:.1f} km)")
+            m.plot(slon, slat, "*", ms=14, color="crimson", mec="k", mew=0.5, zorder=6, label=sname)
+            m.set_xlim(box[0], box[1]); m.set_ylim(box[2], box[3])
+            m.set_aspect(1.0 / np.cos(np.radians(np.mean(lat))))
+            m.set_xlabel("longitude [°E]"); m.set_ylabel("latitude [°N]"); m.grid(alpha=0.3)
+            m.legend(fontsize=7, loc="upper center", bbox_to_anchor=(0.5, -0.1), ncol=2, framealpha=0.9)
+            # zoom around the station: FOV positions, coast, distance
+            r = max(1.5 * d[k], 25.0) / 111.0
+            rx = r / np.cos(np.radians(slat))
+            zi = m.inset_axes([0.0, 0.0, 0.34, 0.34])
+            coastlines(zi, (slon - rx, slon + rx, slat - r, slat + r))
+            near = (np.abs(lat - slat) < 1.5 * r) & (np.abs(lon - slon) < 1.5 * rx)
+            zi.scatter(lon[near], lat[near], s=30, color="tab:cyan", lw=0, alpha=0.6, zorder=2)
+            zi.plot([slon, lon[k]], [slat, lat[k]], "k-", lw=0.8, zorder=4)
+            zi.plot(lon[k], lat[k], "o", ms=10, mfc="none", mec="crimson", mew=1.6, zorder=5)
+            zi.plot(slon, slat, "*", ms=13, color="crimson", mec="k", mew=0.5, zorder=6)
+            zi.set_xlim(slon - rx, slon + rx); zi.set_ylim(slat - r, slat + r)
+            zi.set_aspect(1.0 / np.cos(np.radians(slat)))
+            zi.set_xticks([]); zi.set_yticks([]); zi.set_facecolor("white")
+            zi.text(0.03, 0.97, f"{d[k]:.1f} km", transform=zi.transAxes, fontsize=8, va="top",
+                    bbox=dict(fc="white", ec="none", alpha=0.8))
+            times = "; ".join(f"{tr:%d %b %H:%M} UTC ({(tr - t_ov).total_seconds() / 3600:+.1f} h, weight {wt:.2f})"
+                              for tr, wt in sinfo)
+            fig.suptitle(f"{label} — {sname} ({slat:.2f}°N, {slon:.2f}°E)\n"
+                         f"Overpass {t_ov:%d %b %Y %H:%M} UTC.  Sonde release(s): {times}\n"
+                         f"Collocated FOV {k}: {d[k]:.1f} km from the station, "
+                         f"{'land' if lw[k] else 'sea'}; departures = profile − sonde interpolated to the overpass time",
+                         fontsize=9)
             fig.tight_layout()
-            fig.savefig(os.path.join(a.out, "profiles", f"{folder}_{sid}.png"), dpi=100)
+            fig.savefig(os.path.join(a.out, "profiles", f"{folder}_{sid}.png"), dpi=110)
             plt.close(fig)
             rows.append(row)
 
