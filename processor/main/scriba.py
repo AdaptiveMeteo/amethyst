@@ -87,6 +87,10 @@ def scriba_f(to_write, stop_now, root_file, obsnum, nlev, nem, nselstate,
             ncskt = rootgrp.createVariable('skt', v_tp, dims[0], fill_value = f_v)
         if output_vars['d2']:
             ncd2  = rootgrp.createVariable('d2',  v_tp, dims[0], fill_value = f_v)
+            # 2026-12-16 solver diagnostics: accepted LM steps, forward model calls, cost J at the solution
+            ncnit = rootgrp.createVariable('n_iter', 'i2', dims[0], fill_value = -1)
+            ncnfm = rootgrp.createVariable('n_fm', 'i2', dims[0], fill_value = -1)
+            nccost = rootgrp.createVariable('cost', v_tp, dims[0], fill_value = f_v)
         if output_vars['surface_emissivity_coefficients']:
             ncems = rootgrp.createVariable('ems_coeff', v_tp,
                                            ('obsnum','coefficients'), fill_value = f_v)
@@ -152,6 +156,10 @@ def scriba_f(to_write, stop_now, root_file, obsnum, nlev, nem, nselstate,
                             ncems[obs-STARTOBS, :len_sc] = sol['surface_emissivity_coefficients']
                         if output_vars['d2']:
                             ncd2[obs-STARTOBS] = sol['d2']
+                            if 'n_iter' in sol:
+                                ncnit[obs-STARTOBS] = sol['n_iter']
+                                ncnfm[obs-STARTOBS] = sol['n_fm']
+                                nccost[obs-STARTOBS] = sol['cost']
                         if output_vars['da_r']:
                             DA_R[obs-STARTOBS] = sol['da_r']
                         if output_vars['transformed_retrievals']:

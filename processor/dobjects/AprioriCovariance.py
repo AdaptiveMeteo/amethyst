@@ -87,7 +87,7 @@ class AprioriCovariance(object):
         n = self.n_levels
         Sa[n*0: n*1, n*0: n*1] = self.T[obs,:]
         Sa[n*1: n*2, n*1: n*2] = self.q[obs,:]
-        Sa[n*2: n*3, n*2: n*3] = np.eye(n, dtype=np.float64) * self.co2_std
+        Sa[n*2: n*3, n*2: n*3] = np.eye(n, dtype=np.float64) * self.co2_std**2   # constant_co2_std is a sd [ppmv]
         # PaoloS 12/04/2024: added perturbation of order 1e-6 to O3 covariance matrix
         Sa[n*3: n*4, n*3: n*4] = self.O3[obs,:] + np.eye(n)*1e-6
 
@@ -119,7 +119,7 @@ class AprioriCovariance(object):
             #    SaInv[-j, -j] = 1. / self.emiss_cov[obs, eigen-j]
             SaInv[: self.n_levels*2, : self.n_levels*2] = np.linalg.inv(Sa[: self.n_levels*2, : self.n_levels*2])
             #SaInv[: self.n_levels*2, : self.n_levels*2] = np.linalg.pinv(SaInv[: self.n_levels*2, : self.n_levels*2],rcond=1e-15)
-            SaInv[self.n_levels*2: self.n_levels*3, self.n_levels*2: self.n_levels*3] = np.eye(self.n_levels, dtype=np.float64) * (1/self.co2_std)
+            SaInv[self.n_levels*2: self.n_levels*3, self.n_levels*2: self.n_levels*3] = np.eye(self.n_levels, dtype=np.float64) * (1/self.co2_std**2)
             #SaInv[self.n_levels*3: self.n_levels*4, self.n_levels*3: self.n_levels*4] = np.linalg.inv(self.O3[obs,:])   
             SaInv[self.n_levels*3: self.n_levels*4, self.n_levels*3: self.n_levels*4] = np.linalg.inv( Sa[self.n_levels*3: self.n_levels*4, self.n_levels*3: self.n_levels*4] )
             SaInv[-eigen - 1, -eigen - 1] = 1/AprioriCovariance.EIGENVALUES_TCOV

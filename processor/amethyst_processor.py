@@ -6,6 +6,7 @@ import argparse
 from os import path, listdir, system
 import sys
 import time
+import numpy as np
 import importlib
 
 # Repository root directory
@@ -211,6 +212,9 @@ def invert_process( nlev, proc_num, to_compute, to_write,
                     output['surface_emissivity_coefficients'] = solution.xhat[xpos:]
                 if 'd2' in output_vars:
                     output['d2'] = solution.d2
+                    for k in ('n_iter', 'n_fm', 'cost'):
+                        if hasattr(solution, k):
+                            output[k] = getattr(solution, k)
                 if 'jacobian' in output_vars:
                     output['jacobian'] = solution.jacobian
                 if 'residuals' in output_vars:
@@ -392,11 +396,16 @@ if __name__ == '__main__':
                        wrt           = [_wrt[v] for v in pv['selected_state_vector_variables']],
                        jac_workers   = pv.get('helios_jac_workers', 8),
                        torch_threads = pv.get('helios_torch_threads', 4),
-                       angle_type    = pv.get('helios_angle_type', 'zenith'))
+                       angle_type    = pv.get('helios_angle_type', 'zenith'),
+                       extra_input_gases = tuple((pv.get('fixed_trace_gases') or {}).keys()))
     else:
         asolar  = Solar(amethyst_config.processor_vars["constant_solar_irradiance_file"])
         ahitran = Hitran(amethyst_config.processor_vars["od_file"])
-        oss = ossFM(asolar, ahitran)
+        # fixed CH4/N2O as OSS scene molecules (else OSS uses its defaults, CH4 1.70 / N2O 0.32 ppmv)
+        _tg = amethyst_config.processor_vars.get("fixed_trace_gases") or {}
+        # OSS pairs the scene gas blocks with consecutive LUT molecules: pass 1..6 (CO at its default profile)
+        _imol = [1, 2, 3, 4, 5, 6] if _tg else [1, 2, 3]
+        oss = ossFM(asolar, ahitran, imolid=np.array(_imol))
 
     oss_time = time.time()
     L.log('Done in ' + str(oss_time - start_process) + ' seconds', 1)

@@ -102,7 +102,14 @@ processor_vars = {
                 # State Vector
                 "constant_pressure"                    : {"units":"mb",   "value":1013},
                 "constant_co2"                         : {"units":"ppmv", "value":float(os.environ.get("AMETHYST_CO2", 405.0))},
-                "constant_co2_std"                     : {"units":"ppmv", "value":16.0},
+                "constant_co2_std"                     : {"units":"ppmv", "value":float(os.environ.get("AMETHYST_CO2_STD", 4.0))},    # prior sd (was 16 used as a variance)
+                # fixed CH4 / N2O [ppmv, tropospheric value; shape of the OSS reference profile], the same in every
+                # forward model; default 2022 global annual means (NOAA): CH4 1.912, N2O 0.3357
+                "fixed_trace_gases"                    : {"N2O": float(os.environ.get("AMETHYST_N2O", 0.3357)),
+                                                          "CH4": float(os.environ.get("AMETHYST_CH4", 1.912))},
+                # CH4/N2O uncertainty in Se: npz (chan, G) from utilities/scene_runs/trace_gas_error.py, Se += G G'
+                "trace_gas_error_file"                 : os.environ.get("AMETHYST_TG_ERR") or None,
+                "co2_scalar"                           : os.environ.get("AMETHYST_CO2_SCALAR", "1") == "1",   # CO2 retrieved as one uniform offset of the profile
                 "constant_skt_std"                     : {"units":"K",    "value":3.0},
                 "constant_inflation_surface_emiss_cov" : {"units":1,"value":1},
                 "constant_solar_irradiance_file"       : AMETHYST_PATH + "/ancillary/atmosphere/solar_irradiances.nc",

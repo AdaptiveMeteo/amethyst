@@ -58,7 +58,7 @@ class heliosFM(object):
     """HELIOS-RT bundle wrapper with the ossFM compute() interface."""
 
     def __init__(self, bundle_dir, config_yaml, instrument="IASI", wrt=WRT_ALL,
-                 jac_workers=8, torch_threads=4, angle_type="zenith", emis_dv=0.5):
+                 jac_workers=8, torch_threads=4, angle_type="zenith", emis_dv=0.5, extra_input_gases=()):
         """
         bundle_dir  : HELIOS-RT bundle directory, used read-only (a working copy, never the delivered one)
         config_yaml : AMETHYST run YAML for HELIOS-RT (ancillary/forward_model/helios_rt, may use @BUNDLE@); supplies the model atmosphere, the
@@ -70,6 +70,7 @@ class heliosFM(object):
         torch_threads: torch intra-op threads per AMETHYST worker
         angle_type  : 'zenith' (local zenith angle at the surface) | 'satellite' (scan angle)
         emis_dv     : spacing [cm-1] of the uniform emissivity table handed to HELIOS-RT
+        extra_input_gases: gases (e.g. CH4, N2O) taken from indata['extra_gases'] instead of the YAML source
         """
         self.bundle = Path(bundle_dir).resolve()
         self.config_yaml = Path(config_yaml).resolve()
@@ -79,6 +80,7 @@ class heliosFM(object):
         self.torch_threads = int(torch_threads)
         self.angle_type = angle_type
         self.emis_dv = float(emis_dv)
+        self.extra_input_gases = tuple(g.upper() for g in extra_input_gases)
         # channel wavenumbers from the bundle operators (no torch needed)
         self.cwvn = np.concatenate([np.load(self.bundle / "aux" / b / f"inst_{instrument}.npz")["ch"]
                                     for b in ORDER]).astype(np.float64)
@@ -119,7 +121,7 @@ class heliosFM(object):
         cfg["jacobians"]["enabled"] = True
         cfg["jacobians"]["gas_units"] = "log"
         # the gases AMETHYST supplies; the others keep the source given in the YAML
-        for g in ("H2O", "CO2", "O3"):
+        for g in ("H2O", "CO2", "O3") + self.extra_input_gases:
             cfg["atmosphere"]["gases"][g] = "input"
         self._cfg = cfg
         self._M = R.HeliosRT(cfg)

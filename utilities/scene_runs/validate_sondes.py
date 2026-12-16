@@ -162,6 +162,8 @@ def main():
     rows, pooled, notes = [], {}, []
     for folder, label, t_ov in SCENES:
         D = os.path.join(a.results, folder)
+        if not os.path.exists(os.path.join(D, "fg.nc")):
+            continue                                  # scene not in this results tree
         fg = nc.Dataset(os.path.join(D, "fg.nc"))
         atm = fg["atmospheric_components"]
         lat = nc.Dataset(os.path.join(D, "fov.nc"))["Latitude"][:].astype(float)

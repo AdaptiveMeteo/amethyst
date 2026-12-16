@@ -14,6 +14,9 @@ from main.ForwardModel import NotConvergentIteration
 import sys
 import amethyst_config
 import traceback
+import os
+_TRACE = bool(os.environ.get('AMETHYST_LM_TRACE'))
+_FDCHECK = os.environ.get('AMETHYST_LM_FDCHECK') is not None
 
 
 def _build_interp_matrix(p_old, p_new):
@@ -140,109 +143,115 @@ class core(object):
 
         # Default Marquardt-Levemberg parameter
         self.gamma = 0.0
+        # CO2 as one retrieved element (uniform offset of the profile) with prior sd constant_co2_std [ppmv]
+        self.co2_scalar = bool(amethyst_config.processor_vars.get("co2_scalar", True))
+        self.co2_std = float(amethyst_config.processor_vars["constant_co2_std"]["value"])
 
         # Debug        
         self.debugger = debugger
         self.debug_counter = 0
 
-    def compute_chi_square(self, profile):
-        """ Compute X^2 from retrieval residuals """
-        if profile.prlinalg is not None:
-            profile.prlinalg.enable()
-        self.mspo = np.dot(self.yobs_minus_yhat.T,
-                           self.inv_obs_err_dot(self.yobs_minus_yhat))
-        self.mspo /= len(self.yobs_minus_yhat)
+    # ------------------------------------------------------------------------------------------------
+    # Rodgers (2000), "Inverse Methods for Atmospheric Sounding", ch. 5:
+    #   cost      J(x)  = (y-F(x))' Se^-1 (y-F(x)) + (x-xa)' Sa^-1 (x-xa)                       (5.3)
+    #   LM step   x_i+1 = x_i + [K'Se^-1 K + (1+g) Sa^-1]^-1 [K'Se^-1 (y-F(x_i)) - Sa^-1 (x_i-xa)]  (5.36)
+    #   converge  d_i^2 = (x_i+1-x_i)' S^-1 (x_i+1-x_i) << n, S^-1 = K'Se^-1 K + Sa^-1, Gauss-Newton step (5.29)
+    # LM (Rodgers 5.7.3): a trial step is accepted if J decreases (g /= MLGDF), otherwise rejected (g *= MLGIF)
+    # and recomputed from the same x_i with the cached F and K: no forward model call is repeated.
+    # The retrieval works in a reduced space x_r: x_sel = x_sel,a + P (x_r - x_r,a); with co2_scalar the CO2
+    # profile is one element (a uniform ppmv offset, prior sd constant_co2_std), the other elements are 1:1.
+    # ------------------------------------------------------------------------------------------------
+    def _setup_reduced_space(self, nlev):
+        """P (nsel x nred), R (nred x nsel, R P = I) and the reduced Sa, Sa^-1 from the selected Sa, Sa^-1."""
+        jj = np.asarray(self.cx.state_var_indx)
+        nsel = jj.size
+        co2 = (jj >= 2 * nlev) & (jj < 3 * nlev)
+        if not (self.co2_scalar and co2.any()):
+            self.P = self.R = None
+            self.Sa_r, self.SaInv_r = self.state.Sa_ret, self.state.SaInv_ret
+            return
+        cols, c_co2 = [], None
+        for k in range(nsel):
+            if co2[k]:
+                if c_co2 is None:
+                    c_co2 = len(cols)
+                    cols.append(-1)
+            else:
+                cols.append(k)
+        nred = len(cols)
+        P = np.zeros((nsel, nred))
+        R = np.zeros((nred, nsel))
+        for c, k in enumerate(cols):
+            if k >= 0:
+                P[k, c] = 1.0
+                R[c, k] = 1.0
+        P[co2, c_co2] = 1.0
+        R[c_co2, co2] = 1.0 / co2.sum()
+        keep = np.array([k for k in cols if k >= 0])
+        kc = np.array([c for c, k in enumerate(cols) if k >= 0])
+        Sa_r = np.zeros((nred, nred))
+        SaInv_r = np.zeros((nred, nred))
+        # CO2 is uncorrelated with the other elements in Sa, so the other blocks of Sa^-1 are unchanged
+        Sa_r[np.ix_(kc, kc)] = self.state.Sa_ret[np.ix_(keep, keep)]
+        SaInv_r[np.ix_(kc, kc)] = self.state.SaInv_ret[np.ix_(keep, keep)]
+        Sa_r[c_co2, c_co2] = self.co2_std ** 2
+        SaInv_r[c_co2, c_co2] = 1.0 / self.co2_std ** 2
+        self.P, self.R, self.Sa_r, self.SaInv_r = P, R, Sa_r, SaInv_r
 
-        if profile.prlinalg is not None:
-            profile.prlinalg.disable()
+    def _to_r(self, v):
+        return v if self.R is None else self.R @ v
 
-    def update_solution(self, fm, profile):
-        """ Update state vector at every iteration """
-        # From Eq. 3.35 on page 93 of C.Rodgers "Inverse Method for Atmospheric Sounding" 
-        if profile.prlinalg is not None:
-            profile.prlinalg.enable()
-        
-        KtSeInv = self.dot_inv_obs_err(fm.K.T)
-        KtSeInvK = np.dot(KtSeInv, fm.K)
-        A = (KtSeInvK + (1.0+self.gamma)*self.state.SaInv_ret)
-        dx = (self.state.xhat - self.state.xa)
-        d = (np.dot(KtSeInv, self.yobs_minus_yhat) -
-             np.dot(self.state.SaInv_ret, dx))      
+    def _from_r(self, v):
+        return v if self.P is None else self.P @ v
 
-        # Solve A totx = d; raise on NaN/Inf before LinAlgError
+    def _kr(self, K):
+        return K if self.P is None else K @ self.P
+
+    def compute_cost(self, ymy, x_sel):
+        """J (5.3) and the measurement chi^2 per channel (mspo) at x_sel (selected variables)."""
+        chi2y = float(np.dot(ymy, self.inv_obs_err_dot(ymy)))
+        dxr = self._to_r(x_sel - self.state.xa)
+        chi2a = float(dxr @ (self.SaInv_r @ dxr))
+        return chi2y + chi2a, chi2y / len(ymy)
+
+    def lm_system(self, K, ymy, x_sel):
+        """K_r'Se^-1 K_r and the gradient term g = K_r'Se^-1 (y-F) - Sa_r^-1 (x_r - xa_r) at x_sel."""
+        Kr = self._kr(K)
+        KtSeInv = self.dot_inv_obs_err(Kr.T)
+        KtSeInvK = KtSeInv @ Kr
+        g = KtSeInv @ ymy - self.SaInv_r @ self._to_r(x_sel - self.state.xa)
+        return KtSeInvK, g
+
+    def solve_step(self, KtSeInvK, g, gamma):
+        """step in the selected space for damping gamma (gamma = 0: Gauss-Newton), and the reduced step."""
+        A = KtSeInvK + (1.0 + gamma) * self.SaInv_r
+        if not np.all(np.isfinite(A)) or not np.all(np.isfinite(g)):
+            raise NotConvergentIteration("Found an inf or a NaN in the LM system")
         try:
-            if not np.all(np.isfinite(A)):
-                raise NotConvergentIteration("Found an inf or a "
-                                             "NaN in the A matrix!")
-            totx = np.linalg.solve(A, d)
+            sr = np.linalg.solve(A, g)
         except np.linalg.LinAlgError:
             raise NotConvergentIteration("Singular A matrix in LM solve")
+        return self._from_r(sr), sr
 
-        # Step-size limiter: scale down totx uniformly when any T or log(q)
-        # step is unphysically large.  Without this, a near-singular A matrix
-        # (at low gamma) produces steps like +689 K that drive T past RTTOV's
-        # 400 K clip limit, causing K→0 and permanent divergence.
-        # Near convergence (mspo < 2) tighter limits prevent the linearisation
-        # error from causing overshoot oscillations at low gamma.
-        _near_conv = (self.mspo < 2.0)
-        _T_lim     = 5.0  if _near_conv else 15.0
-        _WV_lim    = 2.0  if _near_conv else 5.0
-        _nlev = self.cx.xdim[0]
-        _jj   = self.cx.state_var_indx
-        _T_sel  = (_jj >= 0)      & (_jj < _nlev)
-        _WV_sel = (_jj >= _nlev)  & (_jj < 2 * _nlev)
-        _scale  = 1.0
-        if _T_sel.any():
-            _max_dT = np.max(np.abs(totx[_T_sel]))
-            if _max_dT > _T_lim:
-                _scale = min(_scale, _T_lim / _max_dT)
-        if _WV_sel.any():
-            _max_dlogq = np.max(np.abs(totx[_WV_sel]))
-            if _max_dlogq > _WV_lim:
-                _scale = min(_scale, _WV_lim / _max_dlogq)
-        if _scale < 1.0:
-            totx = totx * _scale
-
-        self.state.xhat_new = self.state.xhat + totx
-        # Calculate rate of change in the state vector
-        # d2 is used to evaluate if convergence criterium is met
-        self.state.d2 = np.dot(totx.T, d)
-        if profile.prlinalg is not None:
-            profile.prlinalg.disable()
-
-        # Debugger call
-        if self.debugger:
-            # Save variables if a debugger is given in the init
-            self.debug_counter += 1
-            debug_variables = [ (np.linalg.det(self.obs_err), 'scalar', 'obs_err_determinant'),
-                               (np.linalg.cond(self.obs_err),'scalar','obs_err_cond_number') ,
-                               (np.linalg.matrix_rank(self.obs_err),'scalar','obs_err_rank'),
-                               (np.linalg.cond(A),'scalar' ,'A_cond_number_{}'.format(self.debug_counter) ),
-                               (np.linalg.matrix_rank(A),'scalar', 'A_rank_{}'.format(self.debug_counter)  ),
-                               (np.linalg.cond(KtSeInvK),'scalar','KtSeInvK_cond_number_{}'.format(self.debug_counter) ),
-                               (np.linalg.matrix_rank(KtSeInvK),'scalar', 'KtSeInvK_rank_{}'.format(self.debug_counter), ),
-                               (A, ('A_dim','A_dim'),'A_{}'.format(self.debug_counter) ),
-                               (self.state.Sa_ret, ('A_dim','A_dim'), 'Sa'  ),
-                               (self.state.SaInv_ret, ('A_dim','A_dim'), 'SaInv'  ),
-                               (totx, ('A_dim',),'deltax_{}'.format(self.debug_counter) ),
-                              ]
-
-            try:
-                debug_variables.append(    (np.linalg.det(A), 'scalar','A_determinant_{}'.format(self.debug_counter)) )
-            except:
-                print("DEBUG: Overflow error in computing ", 'A_determinant_{}'.format(self.debug_counter) )
-                self.debugger( np.nan, 'scalar',  'A_determinant_{}'.format(self.debug_counter) )
-
-            try:
-                debug_variables.append( (np.linalg.det(KtSeInvK),'scalar' ,'KtSeInvK_determinant_{}'.format(self.debug_counter) ) )
-            except:
-                print("DEBUG: Overflow error in computing ", 'KtSeInvK_determinant_{}'.format(self.debug_counter) )
-                self.debugger( np.nan, 'scalar',  'KtSeInvK_determinant_{}'.format(self.debug_counter) )
-
-            # Write all debug variables
-            for variable, vartype, varname in debug_variables:
-                 self.debugger(variable, vartype, varname)
-
+    def limit_step(self, step):
+        """Uniform scaling of an unphysically large step (T, log q), as before the 2026-12-16 changes."""
+        near_conv = (self.mspo < 2.0)
+        T_lim = 5.0 if near_conv else 15.0
+        WV_lim = 2.0 if near_conv else 5.0
+        nlev = self.cx.xdim[0]
+        jj = np.asarray(self.cx.state_var_indx)
+        T_sel = (jj >= 0) & (jj < nlev)
+        WV_sel = (jj >= nlev) & (jj < 2 * nlev)
+        scale = 1.0
+        if T_sel.any():
+            m = np.max(np.abs(step[T_sel]))
+            if m > T_lim:
+                scale = min(scale, T_lim / m)
+        if WV_sel.any():
+            m = np.max(np.abs(step[WV_sel]))
+            if m > WV_lim:
+                scale = min(scale, WV_lim / m)
+        return step * scale, scale
 
     def invert(self, fov, fg, apriori, emiss, obs, log, profile=None):
         """ Invert the measurement to get physical sounding profile """
@@ -251,13 +260,11 @@ class core(object):
             # Marquardt-Levemberg parameter
             self.gamma = self.cx.retrievalMLGamma
         self.mspo = np.NAN
-        mspo_hist = []
 
         self.cx.xdim = fg.xdim
         # Index in file 1 based. Python zero based.
         self.cx.indx = fov.indx
         self.cx.state_var_indx = apriori.varindx
-        converge = self.cx.MFRC * len(self.cx.state_var_indx)
 
         [self.cx.fov_latitude, self.cx.fov_longitude, self.cx.fov_time,
          self.cx.FOVangle, self.cx.Solar_zenith_angle, self.cx.Solar_azimuth_angle, self.cx.wnR, self.cx.R] = fov.fov(obs)
@@ -297,13 +304,6 @@ class core(object):
         # Assign values for the state vector
         xhat = np.copy(self.apriori.x0)
 
-        # Iteration of the Newton-Gauss method to find the zero of the first
-        # derivative of the Gaussian PDF
-        Iteration = 0
-
-        # Initialize state vector per previous iteration to apriori.xa
-        # (same as apriori.X0)
-        xhat_pre = np.copy(self.apriori.xa)
         self.cx.emiss = emiss
         fm = ForwardModel(self.cx, debugger = self.debugger )
         self.fm = fm
@@ -332,154 +332,111 @@ class core(object):
         self.state.SaInv_ret = self.apriori.SaInv
         self.state.xa = self.apriori.xa[jj]
 
-        # Best-xhat tracker for standard LM step rejection: when a bad step is
-        # detected (mspo increases), revert xhat to the best position seen so
-        # far before computing the next (higher-gamma) step.
-        xhat_best = np.copy(xhat)
-        mspo_best = np.inf
+        nlev = self.cx.xdim[0]
+        self._setup_reduced_space(nlev)
+        converge = self.cx.MFRC * self.SaInv_r.shape[0]          # d^2 << n, n = retrieved elements
+        L.log('OBS ' + str(obs) + ': d2 threshold = ' + repr(converge), 4, False)
+        fix_gamma = (self.cx.retrievalFixGammaZero != 0)
+        if fix_gamma:
+            self.gamma = 0.0
+        n_fm = 0
 
-        while (Iteration < self.cx.Iteration_limit):
-            #
-            # Compute F (forward model)
-            #
+        def evaluate(x_full):
+            """forward model at x_full -> (y-F, K selected, J, mspo)"""
+            nonlocal n_fm
             try:
-                [self.cx.sfgrd, self.cx.emrf] = emiss.get(obs, xhat[ems:eme])
+                [self.cx.sfgrd, self.cx.emrf] = emiss.get(obs, x_full[ems:eme])
             except FloatingPointError:
                 raise NotConvergentIteration("Can not get emissivity: overflow!")
- 
-            fm.compute_forward(xhat)
+            fm.compute_forward(x_full)
+            n_fm += 1
+            ymy = fm.compute_residuals()
+            K = fm.K[:, jj]
+            J, mspo = self.compute_cost(ymy, x_full[jj])
+            if not np.isfinite(J):
+                raise NotConvergentIteration("Non-finite cost")
+            return ymy, K, J, mspo
 
-            self.state.fm = fm
-
-            self.yobs_minus_yhat = fm.compute_residuals()
-
-            #PaoloA 12112018
-            if Iteration == 0:
-                self.state.fgresiduals = self.yobs_minus_yhat 
-            # Subselect from forward model output (Jacobians)
-            # the variables actually retrieved.
-            # Radiance and Jacobian calculated with the forward model
-            # are already reduced in the wavenumber space (only
-            # channels used in the inveersion are received from the
-            # forward model)
-            fm.K = fm.K[:, jj]
-            # self.state.xxxx has only the components of the state vector
-            # which are retrieved
-            self.state.xhat = xhat[jj]
-            self.state.xhat_pre = xhat_pre[jj]
-
-            self.compute_chi_square(profile)
-
-            # Track the best position seen so far (standard LM bookkeeping)
-            if self.mspo < mspo_best:
-                mspo_best = self.mspo
-                xhat_best = np.copy(xhat)
-
-            self.update_solution(fm, profile)
-
-            # By setting update_xhat to True the state vector is updated
-            # regardless of the increase/decrease of the cost function
-            # By setting update_xhat to False the state vector is updated
-            # only if the cost function decreases
-            update_xhat = True
-            # update_xhat = False
-            if Iteration > 0:
-                ref_norm = min(mspo_hist)
-                L.log('OBS ' + str(obs) + ': Actual value of Norm   : '+repr(self.mspo), 4, False)
-                L.log('OBS ' + str(obs) + ': Last low value of Norm : '+repr(ref_norm), 4, False)
-
-                # This part represents the implementation of the
-                # Levemberg-Marquardt algorithm.
-                # However the true algorithm should use of the ratio
-                # between
-                # chi_sq_optimal = (yobs_minus_yhat'*
-                #        (M*yobs_minus_yhat))/length(yobs_minus_yhat);
-                # and
-                # chi_sq_linear = (yobs_minus_yhat_lin'*
-                #      (M*yobs_minus_yhat_lin))/length(yobs_minus_yhat_lin);
-                # where:
-                # M = KtSeInv'*Sa_ret*KtSeInv + SeInv;
-                # yobs_minus_yhat_lin =
-                #    yobs_minus_yhat(:,control.fmiter-1) - K*(xhat-xhat_pre)
-                # This implementation instead, uses only
-                # self.norm.mspo to decide if and how to
-                # change gamma.
-
-                if (self.mspo <= ref_norm):
-                    if self.cx.retrievalFixGammaZero == 0:
-                        self.gamma = self.gamma / self.cx.MLGDF
-                    xxdel = (100.0 * (ref_norm - self.mspo) / self.mspo)
-                    L.log('OBS ' + str(obs) + ': MIRTO residuals decreased by ' +
-                          repr(xxdel)+'%', 4, False)
-                    update_xhat = True
-                else:
-                    if self.cx.retrievalFixGammaZero == 0:
-                        self.gamma = self.gamma * self.cx.MLGIF
-                    xxdel = (100.0 * (self.mspo - ref_norm) / self.mspo)
-                    L.log('OBS ' + str(obs) + ': MIRTO residuals increased by ' +
-                          repr(xxdel)+'%', 4, False)
-                    update_xhat = False   # standard LM: reject bad step, retry with higher gamma
-                    # Revert xhat to the best position so the next step is
-                    # computed from there (not from the current bad position)
-                    xhat[jj] = xhat_best[jj]
-
-            L.log('OBS ' + str(obs) + ': Iteration = ' + repr(Iteration), 4, False)
-            L.log('OBS ' + str(obs) + ': New Gamma = ' + repr(self.gamma), 4, False)
-            L.log('OBS ' + str(obs) + ': Distance  = ' + repr(abs(self.state.d2)), 4, False)
-            L.log('OBS ' + str(obs) + ': Wanted    = ' + repr(converge), 4, False)
-            if (abs(self.state.d2) < converge):
-                # If convergence criterium is met, set gamma to 0 and
-                # run one more iteration
-                if self.cx.retrievalFixGammaZero == 0:
-                    self.gamma = 0.0
-                if update_xhat:
-                    xhat_pre[jj] = self.state.xhat
-                    xhat[jj] = self.state.xhat_new
-                [self.cx.sfgrd, self.cx.emrf] = emiss.get(obs,
-                                                          xhat[ems:eme])
-                fm.compute_forward(xhat)
-                self.state.fm = fm
-                self.yobs_minus_yhat = fm.compute_residuals()
-
-                fm.K = fm.K[:, jj]
-                self.state.xhat = xhat[jj]
-                self.state.xhat_pre = xhat_pre[jj]
-                self.compute_chi_square(profile)
-                self.update_solution(fm, profile)
-                xhat[jj] = self.state.xhat
-                [self.cx.sfgrd, self.cx.emrf] = emiss.get(obs,
-                                                          xhat[ems:eme])
-
-                fm.compute_forward(xhat)
-
-                # Subselect only retrieved state vector variables
-                # The below for test transform
-                #np.save('fmk',fm.K[:,jj])
-                #np.save('fmxhat',xhat[jj])
-                #sys.exit(0)
-                # The below for test transform
-                fm.K = fm.K[:, jj]
-                self.yobs_minus_yhat = fm.compute_residuals()
-                self.fm.K = fm.K
-                # Added to enable one more option in computing
-                # transformed retrievals
-                self.state.yobs_minus_yhat = self.yobs_minus_yhat
-                L.log('**** OBS ' + str(obs) + ' CONVERGED!!! ****', 4, False)
-                break
+        # current (accepted) state and its forward model
+        x_cur = np.copy(xhat)
+        ymy_cur, K_cur, J_cur, self.mspo = evaluate(x_cur)
+        self.state.fgresiduals = ymy_cur
+        n_acc = 0
+        system = None                     # (K'Se^-1 K, g) of the current state
+        while True:
+            if system is None:
+                system = self.lm_system(K_cur, ymy_cur, x_cur[jj])
+                # convergence test on the current accepted state: Gauss-Newton step and (5.29)
+                step_gn, sr_gn = self.solve_step(system[0], system[1], 0.0)
+                d2 = float(sr_gn @ system[1])                    # = s' (K'Se^-1 K + Sa^-1) s
+                L.log('OBS ' + str(obs) + ': it ' + repr(n_acc) + ' J ' + repr(J_cur) + ' mspo ' + repr(self.mspo)
+                      + ' gamma ' + repr(self.gamma) + ' d2 ' + repr(d2), 4, False)
+                if _TRACE:
+                    print(f"LMTRACE obs {obs} fm {n_fm} acc {n_acc} J {J_cur:.4f} mspo {self.mspo:.4f} gamma {self.gamma:.4g} d2 {d2:.4g} thr {converge:.4g}", flush=True)
+                if d2 < converge:
+                    # final Gauss-Newton step (gamma = 0), kept only if J does not increase
+                    x_fin = np.copy(x_cur)
+                    x_fin[jj] = x_cur[jj] + self.limit_step(step_gn)[0]
+                    ymy_f, K_f, J_f, mspo_f = evaluate(x_fin)
+                    if J_f <= J_cur:
+                        x_cur, ymy_cur, K_cur, J_cur, self.mspo = x_fin, ymy_f, K_f, J_f, mspo_f
+                    else:
+                        ymy_cur, K_cur, J_cur, self.mspo = evaluate(x_cur)   # rare: restore fm at x_cur
+                    L.log('**** OBS ' + str(obs) + ' CONVERGED!!! ****', 4, False)
+                    break
+            if _FDCHECK and n_acc == int(os.environ.get('AMETHYST_LM_FDCHECK')) and system is not None and not getattr(self, '_fd_done', False):
+                self._fd_done = True
+                nlev_ = self.cx.xdim[0]
+                jsel = np.asarray(jj)
+                blocks = {'T': (jsel < nlev_), 'logq': (jsel >= nlev_) & (jsel < 2*nlev_), 'CO2': (jsel >= 2*nlev_) & (jsel < 3*nlev_),
+                          'O3': (jsel >= 3*nlev_) & (jsel < 4*nlev_), 'skT': (jsel == 4*nlev_), 'emis': (jsel > 4*nlev_)}
+                step_gn, _ = self.solve_step(system[0], system[1], 0.0)
+                Kc = np.copy(K_cur); y0 = np.copy(ymy_cur)
+                for name, msk in blocks.items():
+                    if not msk.any():
+                        continue
+                    sb = np.where(msk, step_gn, 0.0)
+                    for eps in (1.0, 0.1):
+                        xt = np.copy(x_cur); xt[jj] = x_cur[jj] + eps * sb
+                        ymy_e = evaluate(xt)[0]
+                        dF = y0 - ymy_e                     # F(x+e s) - F(x)
+                        lin = Kc @ (eps * sb)
+                        rel = np.linalg.norm(dF - lin) / max(np.linalg.norm(lin), 1e-30)
+                        g_act = float(-(dF) @ self.inv_obs_err_dot(y0))   # ~ change of chi2y/2 along e s (actual)
+                        g_lin = float(-(lin) @ self.inv_obs_err_dot(y0))
+                        print(f"FDCHECK obs {obs} {name:5s} eps {eps:4.2f} |s| {np.max(np.abs(sb)):.3g} rel_err {rel:.3g} "
+                              f"grad_act {g_act:.4g} grad_lin {g_lin:.4g} corr {np.corrcoef(dF, lin)[0,1]:.4f}", flush=True)
+                evaluate(x_cur)
+            if n_fm >= self.cx.Iteration_limit:
+                raise NotConvergentIteration("Limit of forward model calls reached for OBS " + str(obs))
+            step, _ = self.solve_step(system[0], system[1], self.gamma)
+            step, scale = self.limit_step(step)
+            x_try = np.copy(x_cur)
+            x_try[jj] = x_cur[jj] + step
+            ymy_t, K_t, J_t, mspo_t = evaluate(x_try)
+            if fix_gamma or J_t < J_cur:
+                x_cur, ymy_cur, K_cur, J_cur, self.mspo = x_try, ymy_t, K_t, J_t, mspo_t
+                system = None
+                n_acc += 1
+                if not fix_gamma:
+                    self.gamma = self.gamma / self.cx.MLGDF
             else:
-                if (Iteration < self.cx.Iteration_limit -1):
-                    # Assign new value to the solution and continue the
-                    # iterative solution
-                    if update_xhat:
-                        xhat_pre[jj] = self.state.xhat
-                        xhat[jj] = self.state.xhat_new
-                else:
-                    #traceback.print_stack()
-                    raise NotConvergentIteration("Limit of Iterations reached for "
-                                                 " OBS " + str(obs)) 
+                self.gamma = self.gamma * self.cx.MLGIF
+                L.log('OBS ' + str(obs) + ': step rejected, J ' + repr(J_t) + ' > ' + repr(J_cur), 4, False)
+                if _TRACE:
+                    print(f"LMTRACE obs {obs} fm {n_fm} rejected J_try {J_t:.4f} gamma-> {self.gamma:.4g} scale {scale:.3g}", flush=True)
 
-            mspo_hist.append(self.mspo)
-            Iteration = Iteration + 1
+        # solution: fm holds the forward model at x_cur
+        self.yobs_minus_yhat = ymy_cur
+        self.state.yobs_minus_yhat = ymy_cur
+        self.state.xhat = x_cur[jj]
+        self.state.d2 = d2
+        self.state.cost = J_cur
+        self.state.n_iter = n_acc
+        self.state.n_fm = n_fm
+        fm.K = K_cur
+        self.fm.K = K_cur
+        self.state.fm = fm
 
         #PaoloA 14112018
         #self.state.jacobian = self.fm.K

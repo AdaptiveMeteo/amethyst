@@ -18,12 +18,36 @@ def create_obs_err_tr(data_filename, indx_file, indx_tr_file, obs_err_type='cris
     return ObservationErrorTR(data_filename, loadtxt(indx_file,dtype=int) - 1, loadtxt(indx_tr_file,dtype=int) - 1)
 
 
+def _extra_error(indx, n):
+    """S_extra = G G' on the channels indx (0-based, full instrument numbering) from the npz file named by
+    processor_vars["trace_gas_error_file"] (chan: channels of G's rows, G: (nchan, k) radiance sensitivities
+    already scaled by the prior sd, e.g. sigma_CH4 * dR/dln s_CH4). None if not configured."""
+    try:
+        import amethyst_config
+        f = amethyst_config.processor_vars.get("trace_gas_error_file")
+    except Exception:
+        f = None
+    if not f:
+        return None
+    z = np.load(f)
+    pos = {int(c): k for k, c in enumerate(z["chan"])}
+    ch = np.arange(n) if indx is None else np.asarray(indx)
+    if not all(int(c) in pos for c in ch):
+        raise ValueError(f"{f}: G does not cover all the selected channels")
+    G = z["G"][[pos[int(c)] for c in ch]]
+    return G @ G.T
+
+
 def _sub_error(df, indx):
     """obs_err restricted to the channels indx, with its inverse and eigen-decomposition computed from that
-    sub-matrix (a sub-block of the stored full inverse is the inverse of the sub-matrix only for diagonal errors)"""
+    sub-matrix (a sub-block of the stored full inverse is the inverse of the sub-matrix only for diagonal errors);
+    plus the trace-gas (CH4, N2O) error covariance if configured (2026-12-16)"""
     S = array(df.variables['obs_err'][:])
     if indx is not None:
         S = S[indx[:, None], indx]
+    X = _extra_error(indx, S.shape[0])
+    if X is not None:
+        S = S + X
     if np.count_nonzero(S - np.diag(np.diag(S))) == 0:
         d = np.diag(S).astype(np.float64)
         return S, np.diag(1.0 / d), np.identity(d.size), d

@@ -16,6 +16,10 @@ xdim is a vector of dimensions for each of parameters of the solution
 # pylint: disable=E0611
 
 import numpy as np
+import amethyst_config as _cfg_tg
+from main import trace_gases
+_FIXED_TG = dict(_cfg_tg.processor_vars.get("fixed_trace_gases") or {})
+_OD_FILE = _cfg_tg.processor_vars.get("od_file")
 import os
 
 class NotConvergentIteration(Exception):
@@ -117,6 +121,20 @@ class ForwardModel(object):
         indata['azangle']   = self.cx.Solar_azimuth_angle
         indata['obslevel']  = self.cx.oss_obslevel
         indata['lat']       = self.cx.fov_latitude
+        # fixed CH4 / N2O (processor_vars["fixed_trace_gases"], ppmv, OSS reference shape), the same profile
+        # for every forward model: OSS as scene gases (mass mixing ratio), HELIOS-RT as extra input gases
+        if _FIXED_TG:
+            pr = indata['pressure']                                   # top first
+            eg = {}
+            for g, v in _FIXED_TG.items():
+                ppmv = trace_gases.profile_ppmv(g, v, pr, _OD_FILE)
+                eg[g] = (ppmv, "ppmv")
+                indata[g.lower()] = trace_gases.ppmv_to_mmr(g, ppmv)          # OSS: mass mixing ratio
+            indata['extra_gases'] = eg
+            # OSS takes scene molecules as consecutive LUT molecules (1..6): CO (5) at its OSS default profile
+            if 'CO' not in _FIXED_TG:
+                co = trace_gases.profile_ppmv('CO', trace_gases.default_ppmv('CO', _OD_FILE), pr, _OD_FILE)
+                indata['co'] = trace_gases.ppmv_to_mmr('CO', co)
         # HELIOS-RT assembles the emissivity-coefficient Jacobians on its
         # nodes; it needs the emissivity model (eigenvectors and values)
         if getattr(self.model, 'wants_emis_model', False):
@@ -183,7 +201,9 @@ class ForwardModel(object):
                 # exact coefficient Jacobians from the model (HELIOS-RT)
                 jcb = self.outdata['xkemis_coef']
             else:
-                jcb = np.transpose(self.outdata['paxkemrf'][0, :])
+                # OSS gets emissivity and reflectivity (= 1 - emissivity) as separate inputs:
+                # dR/de_total = dR/de - dR/dr (the reflected downwelling term was missing before 2026-12-16)
+                jcb = np.transpose(self.outdata['paxkemrf'][0, :] - self.outdata['paxkemrf'][1, :])
                 jcb = (self.emiss.get_jacobian(self.wnF, jcb))
             jac[:, self.ems:self.eme] = jcb[ii]
             self.cx.Kse = jcb

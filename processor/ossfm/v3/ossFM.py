@@ -38,6 +38,7 @@ class ossFM(object):
         if imolid is None:
             imolid = array([1,2,3]) # Default Scene Molecular IDs
         self.nmol = len(imolid)
+        self.imolid = list(imolid)
 
         # Set array with molecular ID from scene and LUT file           
         self.oss.set_imols(imolid,uimolid)
@@ -107,6 +108,10 @@ class ossFM(object):
                                                   5.9407297521829605E-004)
 
             xg[3*nlev+2:3*nlev+2+nlev] = indata['o3']
+            # scene molecules after O3, in the order of imolid (4 = N2O, 6 = CH4; mass mixing ratio)
+            for k, mol in enumerate(self.imolid[3:]):
+                name = {4: 'n2o', 5: 'co', 6: 'ch4'}[int(mol)]
+                xg[(4+k)*nlev+2:(5+k)*nlev+2] = indata[name]
             # Fortran indexes below !
             initempg = 1
             initsking = nlev+1

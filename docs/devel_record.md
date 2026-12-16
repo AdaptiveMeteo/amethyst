@@ -294,3 +294,53 @@ nonlinearity: the step limiter prevents exact convergence to the OE gradient
 minimum, but the observation fit (mspo ≈ 1) is correct.
 
 ---
+
+## 2026-12-16 — Rodgers LM solver rewrite, OSS emissivity Jacobian, trace gases
+
+### Solver (`processor/main/amethyst_code_main.py`)
+
+The retrieval loop was rewritten to follow Rodgers (2000) exactly:
+
+* step (eq. 5.36): x_{i+1} = x_i + [KᵀSe⁻¹K + (1+γ)Sa⁻¹]⁻¹ [KᵀSe⁻¹(y−F) − Sa⁻¹(x−xa)];
+* cost (eq. 5.3): J = χ²_y + (x−xa)ᵀSa⁻¹(x−xa); a trial step is accepted only if J decreases
+  (γ /= MLGDF), otherwise rejected (γ *= MLGIF) without a new Jacobian;
+* convergence (eq. 5.29): d² = sᵀŜ⁻¹s on the undamped Gauss–Newton step, threshold MFRC·n;
+  the final GN step is kept only if J does not increase;
+* `Iteration_limit` now counts forward-model calls; output adds `n_iter`, `n_fm`, `cost`.
+
+The old loop converged falsely (few iterations, J stuck) or ran to 80 iterations.
+Optional CO2 scalar (`co2_scalar`, reduced-space column offset with prior sd
+`constant_co2_std`, now a standard deviation in ppmv).  Diagnostics: `AMETHYST_LM_TRACE=1`,
+`AMETHYST_LM_FDCHECK=n` (finite-difference check of K at accepted iteration n).
+
+### OSS emissivity Jacobian (`processor/main/ForwardModel.py`)
+
+OSS takes reflectivity r = 1 − e as a separate input, so dR/de must be
+`paxkemrf[0] − paxkemrf[1]`.  The sign error made the old solver stall.  The HELIOS-RT
+Jacobian blocks agree with finite differences to ≤ 6 %.
+
+### Trace gases
+
+* `fixed_trace_gases` (configs; default 2022: CH4 1.912, N2O 0.3357 ppmv, env `AMETHYST_CH4`,
+  `AMETHYST_N2O`) is passed to both models: `processor/main/trace_gases.py` scales the OSS
+  default profile shapes.  OSS needs mass mixing ratio and consecutive molecule ids
+  [1..6] (CO at its default profile); HELIOS-RT gets them as `input` gases.
+* The old OSS defaults (CH4 1.70, N2O 0.32 ppmv) gave mean residuals of −1.2 to −1.9σ at
+  1080–1400 cm⁻¹ that the retrieval aliased into a free CO2 (≈ 375 ppmv) and −2 K temperature.
+* `trace_gas_error_file` (env `AMETHYST_TG_ERR`): npz with `chan`, `G`; `ObservationError` adds
+  G Gᵀ to Se.  Built by `utilities/scene_runs/trace_gas_error.py` from finite-difference
+  scene runs (Italy IASI: CH4 σ 3 %, N2O σ 1.5 %).
+
+### Italy IASI 2022-07-15, 8 sondes (surface–100 hPa), CO2 fixed 412 ppmv
+
+| Run | T rms (K) | T bias (K) | Q rms (%) | iterations / FM calls |
+|---|---|---|---|---|
+| first guess | 1.12 | −0.11 | 43 | – |
+| old solver, OSS | 1.33 | −0.58 | 35 | 80 |
+| new solver, OSS, old gases | 1.31 | −0.02 | 37 | 7 / 13 |
+| new solver, OSS, 2022 gases + TG error | 1.48 | +0.30 | 38 | 5 / 10 |
+| new solver, HELIOS-RT, 2022 gases + TG error | 1.13 | +0.01 | 34 | 5 / 10 |
+
+A −2.2 to −2.5σ residual at 1200–1250 cm⁻¹ remains in both models, over sea and land
+alike: common to both models, i.e. observation calibration or gas profile shape.
+Retrieving a free scalar CO2 is not recommended (T/CO2 degeneracy, bias aliasing).
