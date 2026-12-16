@@ -163,8 +163,67 @@ def departures(prof, s, p):
     return dt, dq
 
 
+def rh(t, q, p):
+    """relative humidity [%] over water from T [K], specific humidity q [g/kg] and p [hPa]"""
+    qq = q / 1000.0
+    e = qq * p / (0.622 + 0.378 * qq)
+    tc = t - 273.15
+    return 100.0 * e / (6.112 * np.exp(17.67 * tc / (tc + 243.5)))
+
+
 def rms(x):
     return np.sqrt(np.nanmean(x ** 2)) if np.isfinite(x).any() else np.nan
+
+
+def emissivity(fg, k, coeff):
+    """surface emissivity spectrum of FOV k for the eigenvector coefficients (NaN = not used)"""
+    sc = fg["surface_components"]
+    wn = np.asarray(sc["ModelWaveNumbers"][:], float)
+    F = np.asarray(sc["ModelFunctions"][k], float)
+    B = np.asarray(sc["ModelFunctionsBias"][k], float)
+    c = np.asarray(coeff, float)
+    c = c[np.isfinite(c) & (np.abs(c) < 1e19)]
+    x = B + (F[:c.size].T @ c if c.size else 0.0)
+    return wn, 1.0 / (1.0 + np.exp(-x)), c.size
+
+
+def surface_figure(out, folder, sid, label, sname, k, dist, land, fg, res, s, p, t_ov, times):
+    """surface emissivity (first guess, OSS, HELIOS-RT) at the collocated FOV, skin temperatures as text"""
+    fig, ax = plt.subplots(figsize=(13, 5.5))
+    wn, e0, _ = emissivity(fg, k, [])
+    ax.plot(wn, e0, color="tab:green", lw=1, ls="-.", label="first guess / a priori")
+    lines = []
+    skt0 = float(fg["atmospheric_components"]["skT"][k])
+    lines.append(f"first guess   SKT {skt0:7.2f} K")
+    for name, r in res.items():
+        c = {"OSS": "tab:orange", "HELIOS-RT": "tab:blue"}[name]
+        _, e, ne = emissivity(fg, k, r["ems_coeff"][k])
+        ax.plot(wn, e, color=c, lw=1, label=f"{name} ({ne} eigenvectors)")
+        lines.append(f"{name:13s} SKT {r['skt'][k]:7.2f} K  ({r['skt'][k] - skt0:+.2f} K vs first guess)")
+    ok = np.isfinite(s["t"])
+    if ok.any():
+        i = np.where(ok)[0][0]          # levels are stored surface first
+        lines.append(f"sonde lowest level T  {s['t'][i]:.2f} K at {p[i]:.0f} hPa (air, not skin)")
+    for name, r in res.items():
+        lines.append(f"{name} lowest level T {r['t'][k][0]:.2f} K at {r['p'][k][0]:.0f} hPa")
+    lines.append(f"first-guess lowest level T {float(fg['atmospheric_components']['T'][k][0]):.2f} K "
+                 f"at {float(fg['atmospheric_components']['p'][k][0]):.0f} hPa, "
+                 f"surface pressure {float(fg['atmospheric_components']['sp'][k]):.0f} hPa")
+    ax.text(0.30, 0.03, "\n".join(lines), transform=ax.transAxes, fontsize=9, family="monospace",
+            va="bottom", bbox=dict(fc="white", ec="0.6", alpha=0.9))
+    ax.set_xlim(wn.min(), wn.max()); ax.grid(alpha=0.3)
+    ax.text(0.99, 0.98, f"emissivity model defined {wn.min():.0f}–{wn.max():.0f} cm$^{{-1}}$",
+            transform=ax.transAxes, fontsize=8, ha="right", va="top")
+    ax.set_xlabel("wavenumber [cm$^{-1}$]"); ax.set_ylabel("surface emissivity")
+    lo = min(np.nanmin(e0), *[np.nanmin(l.get_ydata()) for l in ax.get_lines()])
+    ax.set_ylim(max(0.5, lo - 0.02), 1.005)
+    ax.legend(fontsize=8, loc="lower right")
+    fig.suptitle(f"{label} — {sname}: surface at the collocated FOV {k} ({dist:.1f} km, "
+                 f"{'land' if land else 'sea'})\nOverpass {t_ov:%d %b %Y %H:%M} UTC.  Sonde release(s): {times}",
+                 fontsize=9)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "profiles", f"{folder}_{sid}_surface.png"), dpi=110)
+    plt.close(fig)
 
 
 def main():
@@ -190,7 +249,7 @@ def main():
         for tag, name, _ in MODELS:
             f = os.path.join(D, f"{tag}_scene.nc")
             if os.path.exists(f):
-                res[name] = load(f, ("retrieved", "p", "t", "q", "d2"))
+                res[name] = load(f, ("retrieved", "p", "t", "q", "d2", "skt", "ems_coeff"))
             else:
                 notes.append(f"{label}: no {name} results yet")
         if not res:
@@ -218,29 +277,44 @@ def main():
                 profs[name] = {"t": r["t"][k], "q": r["q"][k]}
             row = dict(scene=label, station=sname, fov=k, dist=d[k], land=int(lw[k]), sonde=sdesc,
                        d2={n: res[n]["d2"][k] for n in res})
-            fig = plt.figure(figsize=(14, 6.3))
-            gs = fig.add_gridspec(1, 3, width_ratios=[1, 1, 1.15])
-            ax = [fig.add_subplot(gs[0])]
-            ax.append(fig.add_subplot(gs[1], sharey=ax[0]))
+            fig = plt.figure(figsize=(17, 11))
+            gs = fig.add_gridspec(2, 3, width_ratios=[1, 1, 1.25])
+            axT = fig.add_subplot(gs[0, 0]); axdT = fig.add_subplot(gs[0, 1], sharey=axT)
+            axR = fig.add_subplot(gs[1, 0]); axdR = fig.add_subplot(gs[1, 1], sharey=axR)
+            rh_s = np.where(p >= Q_TOP, rh(s["t"], s["q"], p), np.nan)
+            axT.plot(s["t"], p, color="k", lw=1.6, label="sonde (at overpass time)")
+            axR.plot(rh_s, p, color="k", lw=1.6, label="sonde (at overpass time)")
             for n, pr in profs.items():
                 dt, dq = departures(pr, s, p)
                 row[n] = (rms(dt[p >= 100]), np.nanmean(dt[p >= 100]), rms(dq))
                 if len(res) == len(MODELS):   # pooled plot: only collocations with every model
                     pooled.setdefault((label, n), []).append((on_grid(PGRID, p, dt), on_grid(PGRID, p, dq)))
                 c = {"first guess": "tab:green", "OSS": "tab:orange", "HELIOS-RT": "tab:blue"}[n]
-                lab = f"{n}: T rms {row[n][0]:.2f} K, bias {row[n][1]:+.2f} K; q rms {row[n][2]:.0f} %"
-                ax[0].plot(dt, p, color=c, lw=1, label=lab, ls="-." if n == "first guess" else "-")
-                ax[1].plot(dq, p, color=c, lw=1, ls="-." if n == "first guess" else "-")
-            for x in ax:
-                x.axvline(0, color="k", lw=0.6); x.grid(alpha=0.3)
-            ax[0].set_yscale("log"); ax[0].set_ylim(p[0] * 1.02, T_TOP * 0.9)
-            ax[0].set_ylabel("pressure [hPa]"); ax[0].set_xlabel("T − sonde [K]")
-            ax[0].axhline(100, color="0.5", lw=0.6, ls=":"); ax[1].axhline(Q_TOP, color="0.5", lw=0.6, ls=":")
-            ax[1].set_xlabel("100 ln(q / q$_{sonde}$)"); ax[1].set_xlim(-100, 100)
-            ax[1].tick_params(labelleft=False)
-            ax[0].legend(fontsize=7, loc="upper left")
+                ls = "-." if n == "first guess" else "-"
+                rh_m = np.where(p >= Q_TOP, rh(pr["t"], pr["q"], p), np.nan)
+                drh = rh_m - rh_s
+                axT.plot(np.where(p >= T_TOP, pr["t"], np.nan), p, color=c, lw=1, ls=ls, label=n)
+                axR.plot(rh_m, p, color=c, lw=1, ls=ls, label=n)
+                axdT.plot(dt, p, color=c, lw=1, ls=ls,
+                          label=f"{n}: rms {row[n][0]:.2f} K, bias {row[n][1]:+.2f} K (sfc–100 hPa)")
+                axdR.plot(drh, p, color=c, lw=1, ls=ls,
+                          label=f"{n}: rms {rms(drh):.1f}, bias {np.nanmean(drh):+.1f} %RH; "
+                                f"q rms {row[n][2]:.0f} % (sfc–{Q_TOP:.0f} hPa)")
+            for x in (axT, axdT, axR, axdR):
+                x.grid(alpha=0.3); x.set_yscale("log")
+            for x in (axdT, axdR):
+                x.axvline(0, color="k", lw=0.6); x.tick_params(labelleft=False)
+            axT.set_ylim(p[0] * 1.02, T_TOP * 0.9); axR.set_ylim(p[0] * 1.02, Q_TOP * 0.9)
+            axT.axhline(100, color="0.5", lw=0.6, ls=":"); axdT.axhline(100, color="0.5", lw=0.6, ls=":")
+            axT.set_ylabel("pressure [hPa]"); axR.set_ylabel("pressure [hPa]")
+            axT.set_xlabel("temperature [K]"); axdT.set_xlabel("T − sonde [K]")
+            axR.set_xlabel("relative humidity (over water) [%]"); axdR.set_xlabel("RH − RH$_{sonde}$ [%RH]")
+            axR.set_xlim(0, 105)
+            lim = np.nanmax(np.abs(axdR.get_xlim())); axdR.set_xlim(-min(lim, 60), min(lim, 60))
+            axT.legend(fontsize=8, loc="upper right"); axR.legend(fontsize=8, loc="upper right")
+            axdT.legend(fontsize=7, loc="upper left"); axdR.legend(fontsize=7, loc="upper left")
             # map: FOVs coloured by surface type (draws the coast), retrieved FOVs, station, collocated FOV
-            m = fig.add_subplot(gs[2])
+            m = fig.add_subplot(gs[:, 2])
             box = (lon.min() - 0.7, lon.max() + 0.7, lat.min() - 0.7, lat.max() + 0.7)
             coastlines(m, box)
             m.scatter(lon[ok_all], lat[ok_all], s=7, color="tab:cyan", lw=0, alpha=0.6, zorder=2,
@@ -288,6 +362,7 @@ def main():
             fig.tight_layout()
             fig.savefig(os.path.join(a.out, "profiles", f"{folder}_{sid}.png"), dpi=110)
             plt.close(fig)
+            surface_figure(a.out, folder, sid, label, sname, k, d[k], lw[k], fg, res, s, p, t_ov, times)
             rows.append(row)
 
     # table
