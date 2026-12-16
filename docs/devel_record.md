@@ -335,7 +335,7 @@ Jacobian blocks agree with finite differences to ≤ 6 %.
 
 | Run | T rms (K) | T bias (K) | Q rms (%) | iterations / FM calls |
 |---|---|---|---|---|
-| first guess | 1.12 | −0.11 | 43 | – |
+| first guess | 1.12 | −0.11 | 39 (43 before the 1517ec8 fix) | – |
 | old solver, OSS | 1.33 | −0.58 | 35 | 80 |
 | new solver, OSS, old gases | 1.31 | −0.02 | 37 | 7 / 13 |
 | new solver, OSS, 2022 gases + TG error | 1.48 | +0.30 | 38 | 5 / 10 |
