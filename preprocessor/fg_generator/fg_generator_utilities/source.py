@@ -22,6 +22,7 @@ from sys import exit as sysexit
 from utilities.geometry  import min_distance_indx, dist_on_earth
 from preprocessor.fg_generator.fg_generator_utilities.wrf_file  import WrfFile
 from preprocessor.fg_generator.fg_generator_utilities.gfs_file  import GfsGridFile, is_gfs_source
+from preprocessor.fg_generator.fg_generator_utilities.era5_file import Era5File, is_era5_source
 
 __author__ = 'Stefano Piani <stefano.piani@exact-lab.it>'
 __copyright__ = "Copyright 2016, eXact-lab and Paolo Antonelli"
@@ -69,6 +70,15 @@ class SourceFile(object):
 
     def __init__(self, wrf_file):
         self.path             = wrf_file
+        if path.exists(self.path) and is_era5_source(self.path):
+            # ERA5 pressure-level + single-level files (directory)
+            era5 = Era5File(self.path)
+            self.times    = era5.times
+            self.wrf_file = era5
+            self.skin_temperature = None
+            self.surface_pressure = None
+            self.get_closest_timestep = era5.get_closest_timestep
+            return
         if path.exists(self.path) and is_gfs_source(self.path):
             # NOAA JRR NWPGFS-GRID files (directory or single file)
             gfs = GfsGridFile(self.path)
