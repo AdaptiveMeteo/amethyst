@@ -25,6 +25,7 @@ from datetime import datetime, timedelta
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.ticker import FixedLocator, FormatStrFormatter, NullLocator
 import netCDF4 as nc
 import numpy as np
 
@@ -36,7 +37,8 @@ SCENES = [  # folder, label, overpass (UTC)
     ("alaska_cris_20220820", "Arctic CrIS", datetime(2022, 8, 20, 10, 50)),
 ]
 MODELS = [("oss", "OSS", "tab:orange"), ("helios", "HELIOS-RT", "tab:blue")]
-Q_TOP, T_TOP = 300.0, 10.0
+Q_TOP, T_TOP = 300.0, 10.0   # humidity statistics up to Q_TOP, temperature up to T_TOP
+RH_TOP = 100.0               # humidity plotted up to RH_TOP (sonde humidity above Q_TOP is less reliable)
 PGRID = np.exp(np.linspace(np.log(1050.0), np.log(T_TOP), 60))
 R_EARTH = 6371.0
 COAST = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
@@ -118,7 +120,7 @@ def parse(lines):
             e = np.nan
         P.append(pc); T.append(tc + 273.15); Q.append(622.0 * e / (pc - 0.378 * e))
     P, T, Q = map(np.asarray, (P, T, Q))
-    Q = np.where(P >= Q_TOP, Q, np.nan)
+    Q = np.where(P >= RH_TOP, Q, np.nan)
     o = np.argsort(P)[::-1]
     P, T, Q = P[o], T[o], Q[o]
     k = np.concatenate([[True], np.diff(P) < 0]) if P.size else np.zeros(0, bool)
@@ -277,11 +279,11 @@ def main():
                 profs[name] = {"t": r["t"][k], "q": r["q"][k]}
             row = dict(scene=label, station=sname, fov=k, dist=d[k], land=int(lw[k]), sonde=sdesc,
                        d2={n: res[n]["d2"][k] for n in res})
-            fig = plt.figure(figsize=(17, 11))
-            gs = fig.add_gridspec(2, 3, width_ratios=[1, 1, 1.25])
+            fig = plt.figure(figsize=(14.5, 11))
+            gs = fig.add_gridspec(2, 3, width_ratios=[1, 1, 0.75])
             axT = fig.add_subplot(gs[0, 0]); axdT = fig.add_subplot(gs[0, 1], sharey=axT)
             axR = fig.add_subplot(gs[1, 0]); axdR = fig.add_subplot(gs[1, 1], sharey=axR)
-            rh_s = np.where(p >= Q_TOP, rh(s["t"], s["q"], p), np.nan)
+            rh_s = np.where(p >= RH_TOP, rh(s["t"], s["q"], p), np.nan)
             axT.plot(s["t"], p, color="k", lw=1.6, label="sonde (at overpass time)")
             axR.plot(rh_s, p, color="k", lw=1.6, label="sonde (at overpass time)")
             for n, pr in profs.items():
@@ -291,21 +293,28 @@ def main():
                     pooled.setdefault((label, n), []).append((on_grid(PGRID, p, dt), on_grid(PGRID, p, dq)))
                 c = {"first guess": "tab:green", "OSS": "tab:orange", "HELIOS-RT": "tab:blue"}[n]
                 ls = "-." if n == "first guess" else "-"
-                rh_m = np.where(p >= Q_TOP, rh(pr["t"], pr["q"], p), np.nan)
+                rh_m = np.where(p >= RH_TOP, rh(pr["t"], pr["q"], p), np.nan)
                 drh = rh_m - rh_s
+                drh_st = np.where(p >= Q_TOP, drh, np.nan)
                 axT.plot(np.where(p >= T_TOP, pr["t"], np.nan), p, color=c, lw=1, ls=ls, label=n)
                 axR.plot(rh_m, p, color=c, lw=1, ls=ls, label=n)
                 axdT.plot(dt, p, color=c, lw=1, ls=ls,
                           label=f"{n}: rms {row[n][0]:.2f} K, bias {row[n][1]:+.2f} K (sfc–100 hPa)")
                 axdR.plot(drh, p, color=c, lw=1, ls=ls,
-                          label=f"{n}: rms {rms(drh):.1f}, bias {np.nanmean(drh):+.1f} %RH; "
+                          label=f"{n}: rms {rms(drh_st):.1f}, bias {np.nanmean(drh_st):+.1f} %RH; "
                                 f"q rms {row[n][2]:.0f} % (sfc–{Q_TOP:.0f} hPa)")
             for x in (axT, axdT, axR, axdR):
                 x.grid(alpha=0.3); x.set_yscale("log")
             for x in (axdT, axdR):
                 x.axvline(0, color="k", lw=0.6); x.tick_params(labelleft=False)
-            axT.set_ylim(p[0] * 1.02, T_TOP * 0.9); axR.set_ylim(p[0] * 1.02, Q_TOP * 0.9)
+            axT.set_ylim(p[0] * 1.02, T_TOP * 0.9); axR.set_ylim(p[0] * 1.02, RH_TOP * 0.95)
             axT.axhline(100, color="0.5", lw=0.6, ls=":"); axdT.axhline(100, color="0.5", lw=0.6, ls=":")
+            axR.axhline(Q_TOP, color="0.5", lw=0.6, ls=":"); axdR.axhline(Q_TOP, color="0.5", lw=0.6, ls=":")
+            for x, ticks in ((axT, (1000, 850, 700, 500, 300, 200, 100, 50, 30, 20, 10)),
+                             (axR, (1000, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100))):
+                x.yaxis.set_major_locator(FixedLocator(ticks))
+                x.yaxis.set_major_formatter(FormatStrFormatter("%g"))
+                x.yaxis.set_minor_locator(NullLocator())
             axT.set_ylabel("pressure [hPa]"); axR.set_ylabel("pressure [hPa]")
             axT.set_xlabel("temperature [K]"); axdT.set_xlabel("T − sonde [K]")
             axR.set_xlabel("relative humidity (over water) [%]"); axdR.set_xlabel("RH − RH$_{sonde}$ [%RH]")
