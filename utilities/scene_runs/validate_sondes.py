@@ -31,6 +31,7 @@ import numpy as np
 
 SCENES = [  # folder, label, overpass (UTC)
     ("hawaii_iasi_20201120", "Hawaii IASI", datetime(2020, 11, 20, 6, 26)),
+    ("hawaii_cris_20201120", "Hawaii CrIS", datetime(2020, 11, 20, 12, 14)),
     ("siberia_iasi_20220808", "Siberia IASI", datetime(2022, 8, 8, 13, 49)),
     ("italy_iasi_20220715", "Italy IASI", datetime(2022, 7, 15, 9, 52)),
     ("italy_cris_20220715", "Italy CrIS", datetime(2022, 7, 15, 11, 54)),
