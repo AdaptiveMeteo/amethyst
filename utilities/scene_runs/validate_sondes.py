@@ -289,6 +289,8 @@ def layers_figure(out, folder, sid, label, sname, k, dist, land, p, s, profs, sm
             ax[0, 1].plot(rh_m - rh_ss, p, color=c, lw=1.4, label=f"{n} − AK-smoothed sonde")
         for j, (bounds, ref) in enumerate(((T_LAYERS, s), (Q_LAYERS, s))):
             dl = layer_departures(pr, ref, p)[j]
+            if j == 1:                                  # water column: plot (W / W_sonde - 1) in % (table keeps 100 ln)
+                dl = 100.0 * np.expm1(dl / 100.0)
             pb = np.minimum(np.array(bounds[:-1]), p[0]); pt = np.array(bounds[1:])
             for i in range(dl.size):
                 lab = f"{n} − sonde" if i == 0 else None
@@ -296,6 +298,8 @@ def layers_figure(out, folder, sid, label, sname, k, dist, land, p, s, profs, sm
                               label=lab)
             if n in smoothed:
                 dl = layer_departures(pr, smoothed[n], p)[j]
+                if j == 1:
+                    dl = 100.0 * np.expm1(dl / 100.0)
                 for i in range(dl.size):
                     ax[1, j].plot([dl[i], dl[i]], [pb[i], pt[i]], color=c, lw=2.4,
                                   label=f"{n} − AK-smoothed sonde" if i == 0 else None)
@@ -312,7 +316,7 @@ def layers_figure(out, folder, sid, label, sname, k, dist, land, p, s, profs, sm
     lim = np.nanmax(np.abs(ax[0, 1].get_xlim())); ax[0, 1].set_xlim(-min(lim, 60), min(lim, 60))
     ax[0, 0].set_xlabel("T departure [K] (levels)"); ax[0, 1].set_xlabel("RH departure [%RH] (levels)")
     ax[1, 0].set_xlabel("layer-mean T departure [K]")
-    ax[1, 1].set_xlabel("layer H$_2$O column departure 100 ln(W / W$_{sonde}$)")
+    ax[1, 1].set_xlabel("layer H$_2$O column W / W$_{sonde}$ − 1 [%] (W = ∫ q dp, not RH)")
     fig.suptitle(f"{label} — {sname}: FOV {k} ({dist:.1f} km, {'land' if land else 'sea'}).  "
                  f"Sonde release(s): {title_times}\nThin dotted/dashed: vs the sonde; solid: vs the sonde smoothed "
                  "with the retrieval averaging kernel, x$_a$ + A (x$_{sonde}$ − x$_a$)", fontsize=9)
