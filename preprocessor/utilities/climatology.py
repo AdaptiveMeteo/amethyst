@@ -126,8 +126,42 @@ class ClimatologyGrid(Profile):
         except Exception as e:
             raise ClimatologyReadingError("Error in reading temperature climatology: {}".format(e))
 
+        self.replace_zero_day_months(temp_climatology)
         return
-    
+
+    def replace_zero_day_months(self, temp_climatology):
+        """
+        Replace the cell-months whose monthly statistics include missing days stored as all-zero profiles
+        (flags from utilities/climatology_zero_days.py, climatology_zero_days.npz next to the climatology
+        files) with the same month of the nearest clean cell; done per file (T, H2O, O3), values and
+        precision together. Without the flag file nothing changes (warning). 2026-12-17: in the
+        temperature file 28 % of the cell-months are hit (mean ~50 K too cold, precision ~100 K).
+        """
+        import os
+        flag_file = os.path.join(os.path.dirname(os.path.abspath(temp_climatology)), 'climatology_zero_days.npz')
+        if not os.path.exists(flag_file):
+            log.warning('No {}: climatology cell-months with zero days are used as they are'.format(flag_file))
+            return
+        flags = np.load(flag_file)
+        lat = np.radians(np.asarray(self.latlons[:, 0], float))
+        lon = np.radians(np.asarray(self.latlons[:, 1], float))
+        groups = (('T', ['temperature', 'temp_precision']),
+                  ('H2O', ['water_vapor', 'wv_precision']),
+                  ('O3', ['ozone', 'ozone_precision']))
+        for key, names in groups:
+            flag = flags[key]
+            arrays = [getattr(self, n) for n in names if hasattr(self, n)]
+            if flag.shape != arrays[0].shape[:2]:
+                raise ClimatologyReadingError('{} does not match the climatology grid'.format(flag_file))
+            for c in np.where(flag.any(axis=1))[0]:
+                d = np.arccos(np.clip(np.sin(lat[c]) * np.sin(lat) + np.cos(lat[c]) * np.cos(lat) * np.cos(lon - lon[c]), -1, 1))
+                for m in np.where(flag[c])[0]:
+                    dm = np.where(flag[:, m], np.inf, d)
+                    src = int(np.argmin(dm))
+                    for x in arrays:
+                        x[c, m, :] = x[src, m, :]
+            log.info('Climatology {}: {} cell-months with zero days replaced by the nearest clean cell'.format(key, int(flag.sum())))
+
     def check_pressure_bounds(self, top, bottom):
         """
             This method checks wether the given pressure bounds (top and bottom [hPa])

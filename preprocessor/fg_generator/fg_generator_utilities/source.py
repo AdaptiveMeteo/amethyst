@@ -149,6 +149,9 @@ class SourceFile(object):
                         'point ({:.2f},{:.2f}) which is {:.2f} Km far.'
                         ''.format(reference_lat, reference_lon, lat, lon, dist))
         
+        if hasattr(wrf_file, 'choose_point'):
+            # sources that know the land-sea mask pick a point of the FOV's surface type (ERA5)
+            indx1, indx2 = wrf_file.choose_point(lon, lat, indx1, indx2)
         profile = wrf_file.get_profile(time_step, indx1, indx2)
         
         profile.lon = lon

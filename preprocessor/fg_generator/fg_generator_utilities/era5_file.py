@@ -17,6 +17,12 @@ extrapolated and dropped).  The first guess builder fills the levels above
 the source with climatology, as for the GFS source.  ERA5 specific humidity
 q is converted to the mixing ratio q / (1 - q) that WrfProfile carries.
 Ozone is not passed on (climatology, as for GFS).
+
+Grid point (2026-12-17): when the surface files carry the ERA5 land-sea mask (lsm), choose_point replaces the
+nearest grid point by the nearest one of the FOV's surface type (IGBP class, as emiss2firstguess decides
+LandOrWater): sea FOV -> nearest point with lsm < SEA_LSM, land FOV -> nearest point with lsm >= 0.5, within
+MAX_SWITCH_KM, otherwise the nearest point. Near small islands the nearest 0.25 deg point is often partly land
+and carries island orography (Hawaii CrIS 2020-11-20: sea FOVs with 969-1004 hPa surface pressure).
 """
 
 import glob
@@ -33,6 +39,8 @@ log = logging.getLogger(__name__)
 PL_PATTERN = 'era5_pl_*.nc'
 SFC_PATTERN = 'era5_sfc_*.nc'
 P_TOP = 10.39      # hPa, as gfs_file.P_TOP
+SEA_LSM = 0.05     # ERA5 land fraction below which a grid point is sea
+MAX_SWITCH_KM = 100.0
 
 
 def is_era5_source(source):
@@ -76,6 +84,10 @@ class Era5File(object):
             raise ValueError('ERA5 source {} needs {} and {} files'.format(source, PL_PATTERN, SFC_PATTERN))
         t_pl, grid, pl = _read(pl_files, ('t', 'q'))
         t_sf, grid_sf, sf = _read(sfc_files, ('skt', 'sp'))
+        self.lsm = None
+        with Dataset(sfc_files[0]) as d:
+            if 'lsm' in d.variables:
+                self.lsm = np.array(d['lsm'][0], dtype=np.float64)
         if not np.array_equal(t_pl, t_sf):
             raise ValueError('ERA5 pressure-level and surface times differ: {} / {}'.format(t_pl, t_sf))
         if not (np.array_equal(grid[0], grid_sf[0]) and np.array_equal(grid[1], grid_sf[1])):
@@ -105,6 +117,34 @@ class Era5File(object):
 
     def get_closest_timestep(self, time):
         return int(np.argmin(np.abs(self.times - np.datetime64(time, 'ms'))))
+
+    def choose_point(self, lon, lat, i, j):
+        """grid indices of the nearest point of the FOV's surface type (see module docstring)"""
+        if self.lsm is None:
+            return i, j
+        if not hasattr(self, '_igbp'):
+            import sys
+            d = path.join(path.dirname(path.abspath(__file__)), 'emissivity2firstguess')
+            if d not in sys.path:
+                sys.path.insert(0, d)
+            from igbp.igbp import Igbp, IGBP_CLASSES
+            root = path.realpath(__file__).split('amethyst/')[0] + 'amethyst'
+            self._igbp = Igbp(path.join(root, 'ancillary/surface/IGBP_18.map'))
+            self._ocean = IGBP_CLASSES.OCEAN_WATER
+        sea = int(self._igbp(np.array([lon]), np.array([lat]))[0]) == self._ocean
+        ok = self.lsm < SEA_LSM if sea else self.lsm >= 0.5
+        if ok[i, j] or not ok.any():
+            return i, j
+        la, lo = np.radians(self.lats[0]), np.radians(self.lons[0])
+        p, l = np.radians(lat), np.radians(lon)
+        dist = 6371.0 * np.arccos(np.clip(np.sin(p) * np.sin(la) + np.cos(p) * np.cos(la) * np.cos(lo - l), -1, 1))
+        dist = np.where(ok, dist, np.inf)
+        k = np.unravel_index(np.argmin(dist), dist.shape)
+        if dist[k] > MAX_SWITCH_KM:
+            return i, j
+        log.debug('ERA5: {} FOV ({:.2f}, {:.2f}) uses grid point {} instead of ({}, {})'.format(
+            'sea' if sea else 'land', lat, lon, k, i, j))
+        return int(k[0]), int(k[1])
 
     def get_profile(self, t, i, j):
         surface_pressure = float(self.sp[t, i, j])
