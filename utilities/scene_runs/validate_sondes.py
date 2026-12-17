@@ -13,7 +13,22 @@ The sonde at the overpass is the linear time interpolation (release times) of th
 bracket the overpass within 13 h; one sounding within 3 h is used alone.
 T compared from the surface to 10 hPa, H2O (specific humidity from dew-point depression) up to 300 hPa.
 Outputs: validation_table.txt (per sonde and pooled), validation_profiles.png (pooled mean/std of the
-departures on a common log-p grid), profiles/<scene>_<station>.png.
+departures on a common log-p grid), profiles/<scene>_<station>.png, profiles/<scene>_<station>_layers.png.
+
+Besides the level-by-level departures (sensitive to the vertical placement of sharp features such as the
+trade-wind inversion, which the retrieval cannot resolve), two comparisons that remove the vertical-resolution
+mismatch (2026-12-17):
+  layers  T layer means (ln p weighted) in T_LAYERS (about 1 km in the troposphere) and the H2O column
+          int q dp in Q_LAYERS (about 2 km); H2O departure = 100 ln(W / W_sonde). Profile and sonde both on the
+          FOV levels.
+  AK      sonde smoothed with the averaging kernel of the retrieval (Rodgers and Connor 2003):
+          x_s = x_a + A (x_sonde - x_a), x = [T, ln q] on the 81 retrieval levels, x_a = first guess (the
+          AMETHYST a priori mean). A is rebuilt from the transformed-retrieval outputs of the processor
+          (amethyst_code_transform.py, approach 2): DA_Hret = Lambda V Sa^-1/2 (R = 20 leading components),
+          so with M = DA_Hret / Lambda,  A = Sa M' diag(Lambda^2 / (1 + Lambda^2)) M,  Sa = the [T, ln q] block
+          of the FOV's apriori.nc (T, q, T_q). The T / H2O block only: the coupling to skin T, emissivity and
+          O3 is not included. Sonde levels without data (below its first / above its last level, q above
+          RH_TOP) are set to x_a, i.e. left to the a priori; statistics only where the sonde has data.
 """
 import argparse
 import glob
@@ -41,6 +56,8 @@ MODELS = [("oss", "OSS", "tab:orange"), ("helios", "HELIOS-RT", "tab:blue")]
 Q_TOP, T_TOP = 300.0, 10.0   # humidity statistics up to Q_TOP, temperature up to T_TOP
 RH_TOP = 100.0               # humidity plotted up to RH_TOP (sonde humidity above Q_TOP is less reliable)
 PGRID = np.exp(np.linspace(np.log(1050.0), np.log(T_TOP), 60))
+T_LAYERS = (1100.0, 925.0, 850.0, 700.0, 600.0, 500.0, 400.0, 300.0, 250.0, 200.0, 150.0, 100.0)
+Q_LAYERS = (1100.0, 850.0, 700.0, 500.0, 400.0, 300.0)
 R_EARTH = 6371.0
 COAST = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                      "ancillary", "maps", "coast_gshhs_i.npz")   # GSHHS intermediate coastlines (lon, lat)
@@ -161,9 +178,11 @@ def sonde_at(snd, t_ov, p, mode="interp", near_h=3.0):
     return None, None, None
 
 
-def load(path, keys):
+def load(path, keys, optional=()):
     d = nc.Dataset(path)
-    return {k: np.ma.filled(d[k][:].astype(float), np.nan) for k in keys}
+    out = {k: np.ma.filled(d[k][:].astype(float), np.nan) for k in keys}
+    out.update({k: np.ma.filled(d[k][:].astype(float), np.nan) for k in optional if k in d.variables})
+    return out
 
 
 def departures(prof, s, p):
@@ -183,6 +202,123 @@ def rh(t, q, p):
 
 def rms(x):
     return np.sqrt(np.nanmean(x ** 2)) if np.isfinite(x).any() else np.nan
+
+
+def layers(p, x, bounds, kind):
+    """layer values of profile x on levels p (surface first): kind 'T' = ln p weighted mean,
+    'W' = int x dp [x hPa]; the lowest layer starts at the lowest level; NaN where x does not cover the layer"""
+    out = []
+    lp = np.log(p)[::-1]
+    for pb, pt in zip(bounds[:-1], bounds[1:]):
+        pb = min(pb, p[0])
+        if pb <= pt * 1.01:
+            out.append(np.nan)
+            continue
+        g = np.linspace(np.log(pb), np.log(pt), 41)
+        xi = np.interp(g, lp, x[::-1], left=np.nan, right=np.nan)
+        if not np.all(np.isfinite(xi)):
+            out.append(np.nan)
+        elif kind == "T":
+            out.append(np.trapz(xi, g) / (g[-1] - g[0]))
+        else:
+            out.append(np.trapz(xi, np.exp(g)) * -1.0)
+    return np.array(out)
+
+
+def layer_departures(prof, s, p):
+    """layer T departures [K] (T_LAYERS) and 100 ln(W/W_sonde) (Q_LAYERS)"""
+    dt = layers(p, prof["t"], T_LAYERS, "T") - layers(p, s["t"], T_LAYERS, "T")
+    dq = 100.0 * np.log(layers(p, prof["q"], Q_LAYERS, "W") / layers(p, s["q"], Q_LAYERS, "W"))
+    return dt, dq
+
+
+def averaging_kernel(r, k, cov):
+    """[T, ln q] averaging kernel (2 nlev x 2 nlev) of FOV k rebuilt from DA_Hret / DA_Lambda (see the
+    module docstring); None if the outputs are missing"""
+    if "DA_Hret" not in r:
+        return None
+    H, lam = r["DA_Hret"][k], r["DA_Lambda"][k]
+    ok = np.isfinite(lam) & (lam > 0) & np.all(np.isfinite(H), axis=1)
+    if not ok.any():
+        return None
+    M = H[ok] / lam[ok, None]
+    D = lam[ok] ** 2 / (1.0 + lam[ok] ** 2)
+    n = M.shape[1] // 2
+    T, Q, TQ = (np.asarray(cov[v][k], float) for v in ("T", "q", "T_q"))
+    Sa = np.block([[T[:n, :n], TQ[:n, :n]], [TQ[:n, :n].T, Q[:n, :n]]])
+    return Sa @ (M.T * D) @ M
+
+
+def smooth_sonde(s, xa, A):
+    """sonde smoothed by A: x_a + A (x_sonde - x_a) in [T, ln q]; levels without sonde data -> x_a"""
+    n = A.shape[0] // 2
+    xs = np.concatenate([s["t"][:n], np.log(s["q"][:n])])
+    x0 = np.concatenate([xa["t"][:n], np.log(xa["q"][:n])])
+    xs = np.where(np.isfinite(xs), xs, x0)
+    x = x0 + A @ (xs - x0)
+    t, q = np.full(s["t"].shape, np.nan), np.full(s["q"].shape, np.nan)
+    t[:n] = np.where(np.isfinite(s["t"][:n]), x[:n], np.nan)
+    q[:n] = np.where(np.isfinite(s["q"][:n]), np.exp(x[n:]), np.nan)
+    return {"t": t, "q": q}
+
+
+def stats(dt, dq, p=None):
+    """(T rms, T bias, Q rms); level departures: T sfc-100 hPa when p is given"""
+    if p is not None:
+        dt = dt[p >= 100]
+    return rms(dt), (np.nanmean(dt) if np.isfinite(dt).any() else np.nan), rms(dq)
+
+
+def layers_figure(out, folder, sid, label, sname, k, dist, land, p, s, profs, smoothed, title_times):
+    """level departures vs the raw sonde (dotted) and vs the AK-smoothed sonde (solid), and layer departures"""
+    cols = {"first guess": "tab:green", "OSS": "tab:orange", "HELIOS-RT": "tab:blue"}
+    fig, ax = plt.subplots(2, 2, figsize=(12, 10.5))
+    rh_s = np.where(p >= RH_TOP, rh(s["t"], s["q"], p), np.nan)
+    for n, pr in profs.items():
+        c = cols[n]
+        dt, _ = departures(pr, s, p)
+        rh_m = np.where(p >= RH_TOP, rh(pr["t"], pr["q"], p), np.nan)
+        ls = "-." if n == "first guess" else ":"
+        ax[0, 0].plot(dt, p, color=c, lw=1, ls=ls, label=f"{n} − sonde")
+        ax[0, 1].plot(rh_m - rh_s, p, color=c, lw=1, ls=ls, label=f"{n} − sonde")
+        if n in smoothed:
+            ss = smoothed[n]
+            dts, _ = departures(pr, ss, p)
+            rh_ss = np.where(p >= RH_TOP, rh(ss["t"], ss["q"], p), np.nan)
+            ax[0, 0].plot(dts, p, color=c, lw=1.4, label=f"{n} − AK-smoothed sonde")
+            ax[0, 1].plot(rh_m - rh_ss, p, color=c, lw=1.4, label=f"{n} − AK-smoothed sonde")
+        for j, (bounds, ref) in enumerate(((T_LAYERS, s), (Q_LAYERS, s))):
+            dl = layer_departures(pr, ref, p)[j]
+            pb = np.minimum(np.array(bounds[:-1]), p[0]); pt = np.array(bounds[1:])
+            for i in range(dl.size):
+                lab = f"{n} − sonde" if i == 0 else None
+                ax[1, j].plot([dl[i], dl[i]], [pb[i], pt[i]], color=c, lw=1.2, ls=ls if n == "first guess" else "--",
+                              label=lab)
+            if n in smoothed:
+                dl = layer_departures(pr, smoothed[n], p)[j]
+                for i in range(dl.size):
+                    ax[1, j].plot([dl[i], dl[i]], [pb[i], pt[i]], color=c, lw=2.4,
+                                  label=f"{n} − AK-smoothed sonde" if i == 0 else None)
+    for x, top, ticks in ((ax[0, 0], T_TOP, (1000, 850, 700, 500, 300, 200, 100, 50, 30, 20, 10)),
+                          (ax[0, 1], RH_TOP, (1000, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100)),
+                          (ax[1, 0], 100.0, (1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100)),
+                          (ax[1, 1], Q_TOP, (1000, 850, 700, 500, 400, 300))):
+        x.set_yscale("log"); x.set_ylim(p[0] * 1.02, top * 0.95); x.grid(alpha=0.3)
+        x.axvline(0, color="k", lw=0.6)
+        x.yaxis.set_major_locator(FixedLocator(ticks)); x.yaxis.set_major_formatter(FormatStrFormatter("%g"))
+        x.yaxis.set_minor_locator(NullLocator()); x.set_ylabel("pressure [hPa]")
+        x.legend(fontsize=7, loc="upper left")
+    ax[0, 1].axhline(Q_TOP, color="0.5", lw=0.6, ls=":")
+    lim = np.nanmax(np.abs(ax[0, 1].get_xlim())); ax[0, 1].set_xlim(-min(lim, 60), min(lim, 60))
+    ax[0, 0].set_xlabel("T departure [K] (levels)"); ax[0, 1].set_xlabel("RH departure [%RH] (levels)")
+    ax[1, 0].set_xlabel("layer-mean T departure [K]")
+    ax[1, 1].set_xlabel("layer H$_2$O column departure 100 ln(W / W$_{sonde}$)")
+    fig.suptitle(f"{label} — {sname}: FOV {k} ({dist:.1f} km, {'land' if land else 'sea'}).  "
+                 f"Sonde release(s): {title_times}\nThin dotted/dashed: vs the sonde; solid: vs the sonde smoothed "
+                 "with the retrieval averaging kernel, x$_a$ + A (x$_{sonde}$ − x$_a$)", fontsize=9)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "profiles", f"{folder}_{sid}_layers.png"), dpi=110)
+    plt.close(fig)
 
 
 def emissivity(fg, k, coeff):
@@ -263,11 +399,13 @@ def main():
         for tag, name, _ in MODELS:
             f = os.path.join(D, f"{tag}_scene.nc")
             if os.path.exists(f):
-                res[name] = load(f, ("retrieved", "p", "t", "q", "d2", "skt", "ems_coeff"))
+                res[name] = load(f, ("retrieved", "p", "t", "q", "d2", "skt", "ems_coeff"),
+                                 optional=("DA_Hret", "DA_Lambda"))
             else:
                 notes.append(f"{label}: no {name} results yet")
         if not res:
             continue
+        cov = nc.Dataset(os.path.join(D, "apriori.nc"))["atmospheric_components"]["Covariances"]
         ok_all = np.logical_and.reduce([r["retrieved"] > 0 for r in res.values()])
         for sid, z in sorted(zips.items()):
             if sid not in st or (a.only and sid not in a.only.split(",")):
@@ -291,7 +429,14 @@ def main():
             for name, r in res.items():
                 profs[name] = {"t": r["t"][k], "q": r["q"][k]}
             row = dict(scene=label, station=sname, fov=k, dist=d[k], land=int(lw[k]), sonde=sdesc,
-                       d2={n: res[n]["d2"][k] for n in res})
+                       d2={n: res[n]["d2"][k] for n in res}, layer={}, ak={}, dof={})
+            smoothed = {}
+            for name, r in res.items():
+                A = averaging_kernel(r, k, cov)
+                if A is not None:
+                    smoothed[name] = smooth_sonde(s, profs["first guess"], A)
+                    nl = A.shape[0] // 2
+                    row["dof"][name] = (np.trace(A[:nl, :nl]), np.trace(A[nl:, nl:]))
             fig = plt.figure(figsize=(14.5, 11))
             gs = fig.add_gridspec(2, 3, width_ratios=[1, 1, 0.75])
             axT = fig.add_subplot(gs[0, 0]); axdT = fig.add_subplot(gs[0, 1], sharey=axT)
@@ -302,6 +447,10 @@ def main():
             for n, pr in profs.items():
                 dt, dq = departures(pr, s, p)
                 row[n] = (rms(dt[p >= 100]), np.nanmean(dt[p >= 100]), rms(dq))
+                row["layer"][n] = stats(*layer_departures(pr, s, p))
+                if n in smoothed:
+                    row["ak"][n] = stats(*departures(pr, smoothed[n], p), p=p) + \
+                        stats(*layer_departures(pr, smoothed[n], p))
                 if len(res) == len(MODELS):   # pooled plot: only collocations with every model
                     pooled.setdefault((label, n), []).append((on_grid(PGRID, p, dt), on_grid(PGRID, p, dq)))
                 c = {"first guess": "tab:green", "OSS": "tab:orange", "HELIOS-RT": "tab:blue"}[n]
@@ -386,6 +535,7 @@ def main():
             fig.savefig(os.path.join(a.out, "profiles", f"{folder}_{sid}.png"), dpi=110)
             plt.close(fig)
             surface_figure(a.out, folder, sid, label, sname, k, d[k], lw[k], fg, res, s, p, t_ov, times)
+            layers_figure(a.out, folder, sid, label, sname, k, d[k], lw[k], p, s, profs, smoothed, times)
             rows.append(row)
 
     # table
@@ -415,6 +565,50 @@ def main():
             v = np.array([r[n] for r in rs if n in r])
             ln += (f" | {n:11s} Trms {np.nanmean(v[:, 0]):4.2f} bias {np.nanmean(v[:, 1]):+5.2f} "
                    f"Qrms {np.nanmean(v[:, 2]):4.0f}" if v.size else f" | {n:11s} -")
+        L.append(ln)
+    L.append("")
+    L.append("Layers vs the sonde: T layer means " + "-".join(f"{x:g}" for x in T_LAYERS) + " hPa (rms/bias over "
+             "layers); H2O: rms over layers of 100 ln(W/W_sonde), W = int q dp in " + "-".join(f"{x:g}" for x in Q_LAYERS)
+             + " hPa (first layer from the lowest FOV level)")
+    L.append(hdr)
+    for r in rows:
+        ln = (f"{r['scene']:13s} {r['station'][:28]:28s} {r['fov']:5d} {r['dist']:5.1f} "
+              f"{'land' if r['land'] else 'sea':4s} {r['sonde']:22s}")
+        for n in names:
+            ln += (" | {:>11s} {:4.2f} {:+5.2f} {:5.0f}".format("", *r["layer"][n]) if n in r["layer"]
+                   else " | {:>11s}    -     -     -".format(""))
+        L.append(ln)
+    L.append("")
+    L.append("Retrieval vs the sonde smoothed with its averaging kernel, x_a + A (x_sonde - x_a): levels (as the "
+             "first table) and layers (as the second); DOF = trace of the T and ln q blocks of A")
+    h2 = f"{'scene':13s} {'station':28s} {'FOV':>5s}"
+    for n in names[1:]:
+        h2 += f" | {n[:9]:>9s} lev Trms  bias  Qrms  lay Trms  bias  Qrms  DOF T/q"
+    L.append(h2)
+    for r in rows:
+        ln = f"{r['scene']:13s} {r['station'][:28]:28s} {r['fov']:5d}"
+        for n in names[1:]:
+            if n in r["ak"]:
+                v = r["ak"][n]; dT, dQ = r["dof"][n]
+                ln += (f" | {'':9s}     {v[0]:4.2f} {v[1]:+5.2f} {v[2]:5.0f}      {v[3]:4.2f} {v[4]:+5.2f} {v[5]:5.0f}"
+                       f"  {dT:3.1f}/{dQ:3.1f}")
+            else:
+                ln += f" | {'':9s}        -     -     -         -     -     -        -"
+        L.append(ln)
+    L.append("")
+    L.append("Pooled (mean of the per-sonde values): layers vs sonde | levels vs AK-smoothed sonde | layers vs AK-smoothed")
+    for folder, label, _ in SCENES:
+        rs = [r for r in rows if r["scene"] == label]
+        if not rs:
+            continue
+        ln = f"{label:13s} n={len(rs):2d}"
+        for n in names:
+            v = np.array([r["layer"][n] for r in rs if n in r["layer"]])
+            w = np.array([r["ak"][n] for r in rs if n in r["ak"]])
+            ln += f" | {n:11s} lay {np.nanmean(v[:, 0]):4.2f} {np.nanmean(v[:, 1]):+5.2f} {np.nanmean(v[:, 2]):4.0f}" if v.size else f" | {n:11s} -"
+            if w.size:
+                ln += (f"; AK lev {np.nanmean(w[:, 0]):4.2f} {np.nanmean(w[:, 1]):+5.2f} {np.nanmean(w[:, 2]):4.0f}"
+                       f" lay {np.nanmean(w[:, 3]):4.2f} {np.nanmean(w[:, 4]):+5.2f} {np.nanmean(w[:, 5]):4.0f}")
         L.append(ln)
     L.append("")
     L += notes
