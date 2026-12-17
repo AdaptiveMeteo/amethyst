@@ -34,6 +34,10 @@ __email__      = "paolo.scaccia@adaptivemeteo.com"
 
 log = logging.getLogger(__name__)
 MAX_LOG_O3_PREC = 1.0   # cap of the climatology ozone sd in log(kg/kg): the static covariances have 0.14-0.79
+# the H2O and O3 climatology files hold volume mixing ratios (units 'vmr'; O3 8.4 ppmv peak / 280 DU over Hawaii in
+# November); everything downstream expects mass mixing ratio kg/kg: convert with the molar masses (2026-12-17; before,
+# the vmr was used as kg/kg: first-guess O3 x 0.60, 170 DU instead of 280, and stratospheric H2O x 1.61)
+M_AIR, M_H2O, M_O3 = 28.9644, 18.0153, 47.9982
 
 class ClimatologyReadingError(Exception):
     pass
@@ -102,25 +106,26 @@ class ClimatologyGrid(Profile):
             
         try:
             with Dataset(h2o_climatology,'r') as wv_file:
-                self.water_vapor     = wv_file['mm_H2O_values'][:] # kg/kg
+                wv_vmr = wv_file['mm_H2O_values'][:]                              # vmr
                 if precision:
-                    self.wv_precision  = wv_file['mm_H2O_prec'][:]/self.water_vapor # log(kg/kg)
-                    self.wv_precision[ self.wv_precision < 0] = (wv_file['mm_apriori_H2O_prec'][:]/self.water_vapor)[self.wv_precision < 0]
+                    self.wv_precision  = wv_file['mm_H2O_prec'][:]/wv_vmr # log(kg/kg) (relative: unit-free)
+                    self.wv_precision[ self.wv_precision < 0] = (wv_file['mm_apriori_H2O_prec'][:]/wv_vmr)[self.wv_precision < 0]
+                self.water_vapor = wv_vmr * (M_H2O / M_AIR)                           # kg/kg
 
         except Exception as e:
             raise ClimatologyReadingError("Error in reading water vapor climatology: {}".format(e))
 
         try:  
             with Dataset(o3_climatology,'r') as ozone_file:
-                self.ozone     = np.abs(ozone_file['mm_O3_values'][:]) # kg/kg
+                o3_vmr = np.abs(ozone_file['mm_O3_values'][:])                    # vmr
                 if precision:
-                    self.ozone_precision  = ozone_file['mm_O3_prec'][:]/self.ozone # log( kg/kg )
-                    #self.ozone_precision  = ozone_file['mm_O3_prec'][:] # log( kg/kg )
-                    self.ozone_precision[ self.ozone_precision < 0] = (ozone_file['mm_apriori_O3_prec'][:]/self.ozone)[self.ozone_precision < 0]
+                    self.ozone_precision  = ozone_file['mm_O3_prec'][:]/o3_vmr # log( kg/kg ) (relative: unit-free)
+                    self.ozone_precision[ self.ozone_precision < 0] = (ozone_file['mm_apriori_O3_prec'][:]/o3_vmr)[self.ozone_precision < 0]
                     # prec/value is the log(kg/kg) sd; where the climatology ozone is ~0 (mesosphere, polar
                     # lower troposphere) it reaches 1e6 and the retrieval overflows exp(log O3): cap it (2026-12-16)
                     self.ozone_precision = np.ma.filled(np.ma.masked_invalid(self.ozone_precision), MAX_LOG_O3_PREC)
                     self.ozone_precision = np.minimum(self.ozone_precision, MAX_LOG_O3_PREC)
+                self.ozone = o3_vmr * (M_O3 / M_AIR)                                  # kg/kg
 
                     
         except Exception as e:
