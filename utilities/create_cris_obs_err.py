@@ -169,7 +169,9 @@ if __name__ == "__main__":
         sel_channel = np.arange(full_err.shape[0])
     else:
         sel_channel = np.loadtxt(argv.chan_file,dtype=int)
-    obserr = np.diag( full_err[sel_channel] )
+    # obs_err is a covariance: the variance NEdN**2 on the diagonal (until 2026-12-18 the NEdN itself was written,
+    # so the processor used sqrt(NEdN) as the noise sd, 4-9x the CrIS NEdN)
+    obserr = np.diag( full_err[sel_channel]**2 )
     
     # Write outnetcdf
     
@@ -202,7 +204,7 @@ if __name__ == "__main__":
         if argv.tr_chan_file is None:
             sys.exit("I need a TR channel list file!")
         tr_selchannels = np.loadtxt(argv.tr_chan_file,dtype=int)
-        tr_obserr = np.diag( full_err[sel_channel][tr_selchannels] )
+        tr_obserr = np.diag( full_err[sel_channel][tr_selchannels]**2 )
         
         nc_fid = Dataset(argv.out_trfile, 'w', format='NETCDF4')
         nc_fid.description = "CrIS TR Observation Error Covariance "
