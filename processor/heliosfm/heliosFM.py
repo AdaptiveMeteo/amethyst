@@ -58,7 +58,8 @@ class heliosFM(object):
     """HELIOS-RT bundle wrapper with the ossFM compute() interface."""
 
     def __init__(self, bundle_dir, config_yaml, instrument="IASI", wrt=WRT_ALL,
-                 jac_workers=8, torch_threads=4, angle_type="zenith", emis_dv=0.5, extra_input_gases=()):
+                 jac_workers=8, torch_threads=4, angle_type="zenith", emis_dv=0.5, extra_input_gases=(),
+                 cross_sections=None):
         """
         bundle_dir  : HELIOS-RT bundle directory, used read-only (a working copy, never the delivered one)
         config_yaml : AMETHYST run YAML for HELIOS-RT (ancillary/forward_model/helios_rt, may use @BUNDLE@); supplies the model atmosphere, the
@@ -71,6 +72,10 @@ class heliosFM(object):
         angle_type  : 'zenith' (local zenith angle at the surface) | 'satellite' (scan angle)
         emis_dv     : spacing [cm-1] of the uniform emissivity table handed to HELIOS-RT
         extra_input_gases: gases (e.g. CH4, N2O) taken from indata['extra_gases'] instead of the YAML source
+        cross_sections: {CCL4, F11, F12: ppmv} constant CFC amounts (None: the YAML's, default = the bundle's)
+
+        The bands computed are the YAML's run.bands; the channels (cwvn, y, xkt) are those of the listed bands,
+        in the order lw, mw, sw. Leaving out sw keeps the channel numbers of lw and mw.
         """
         self.bundle = Path(bundle_dir).resolve()
         self.config_yaml = Path(config_yaml).resolve()
@@ -81,9 +86,15 @@ class heliosFM(object):
         self.angle_type = angle_type
         self.emis_dv = float(emis_dv)
         self.extra_input_gases = tuple(g.upper() for g in extra_input_gases)
+        self.cross_sections = dict(cross_sections) if cross_sections else None
+        import yaml
+        bands = [b.lower() for b in yaml.safe_load(self.config_yaml.read_text().replace("@BUNDLE@", str(self.bundle)))["run"]["bands"]]
+        self.bands = tuple(b for b in ORDER if b in bands)
+        if self.bands != ORDER[:len(self.bands)] or len(bands) != len(self.bands):
+            raise ValueError(f"heliosFM: run.bands {bands}: only leading bands of {ORDER} keep the channel numbers")
         # channel wavenumbers from the bundle operators (no torch needed)
         self.cwvn = np.concatenate([np.load(self.bundle / "aux" / b / f"inst_{instrument}.npz")["ch"]
-                                    for b in ORDER]).astype(np.float64)
+                                    for b in self.bands]).astype(np.float64)
         self.nchan = self.cwvn.size
         self._M = None
         self.timing = {}
@@ -123,6 +134,8 @@ class heliosFM(object):
         # the gases AMETHYST supplies; the others keep the source given in the YAML
         for g in ("H2O", "CO2", "O3") + self.extra_input_gases:
             cfg["atmosphere"]["gases"][g] = "input"
+        if self.cross_sections:
+            cfg["atmosphere"]["cross_sections"] = self.cross_sections
         self._cfg = cfg
         self._M = R.HeliosRT(cfg)
         ch = self._M.ops.inst

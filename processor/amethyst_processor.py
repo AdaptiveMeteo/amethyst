@@ -397,10 +397,15 @@ if __name__ == '__main__':
                        jac_workers   = pv.get('helios_jac_workers', 8),
                        torch_threads = pv.get('helios_torch_threads', 4),
                        angle_type    = pv.get('helios_angle_type', 'zenith'),
-                       extra_input_gases = tuple((pv.get('fixed_trace_gases') or {}).keys()))
+                       extra_input_gases = tuple((pv.get('fixed_trace_gases') or {}).keys()),
+                       cross_sections = pv.get('cfc_ppmv'))
     else:
         asolar  = Solar(amethyst_config.processor_vars["constant_solar_irradiance_file"])
         ahitran = Hitran(amethyst_config.processor_vars["od_file"])
+        # constant CFC amounts: OSS folds the non-scene molecules into its fixed absorption at this molProf
+        if amethyst_config.processor_vars.get("cfc_ppmv"):
+            from main import trace_gases
+            trace_gases.set_oss_cfc(ahitran, amethyst_config.processor_vars["cfc_ppmv"])
         # fixed CH4/N2O as OSS scene molecules (else OSS uses its defaults, CH4 1.70 / N2O 0.32 ppmv)
         _tg = amethyst_config.processor_vars.get("fixed_trace_gases") or {}
         # OSS pairs the scene gas blocks with consecutive LUT molecules: pass 1..6 (CO at its default profile)

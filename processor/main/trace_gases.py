@@ -48,3 +48,20 @@ def default_ppmv(gas, od_file):
     if gas not in _DEFAULT:
         _load_shapes(od_file)
     return _DEFAULT[gas]
+
+
+# constant CFCs -------------------------------------------------------------------------------------------
+_CFC = {"CCL4": (51, 153.82), "F11": (54, 137.37), "F12": (56, 120.91)}      # OSS molecule id, g/mol
+
+
+def set_oss_cfc(hitran, cfc_ppmv):
+    """Scale the CFC reference profiles (molProf, mass mixing ratio) of the loaded OSS tables so that the
+    tropospheric amounts are cfc_ppmv = {CCL4|F11|F12: ppmv}. In memory only; call before ossFM is built."""
+    ids = list(hitran.get("molid"))
+    prof = hitran.get("molProf")                              # (level, molecule), surface = highest pressure
+    k0 = int(np.argmax(hitran.get("pref")))
+    for g, v in cfc_ppmv.items():
+        mid, M = _CFC[g.upper()]
+        j = ids.index(mid)
+        old = float(prof[k0, j]) * 28.964 / M * 1e6           # ppmv
+        prof[:, j] *= v / old

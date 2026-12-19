@@ -78,7 +78,7 @@ processor_vars = {
                 # (helios_rt/iasi.yaml = the same on the CPU). Per process 5.4 GB of GPU memory: at most
                 # 4 AMETHYST processes on the 24 GB jeeg RTX 4090. Measured 2026-12-11 (devel_record): run with -p 2
                 # (12 LBLATM workers + 4 threads each, ~1 profile/s off nadir); -p 4 with 6 + 4 only helps near nadir.
-                "helios_config_yaml"   : os.environ.get("AMETHYST_HELIOS_YAML", AMETHYST_PATH + "/ancillary/forward_model/helios_rt/iasi_gpu.yaml"),
+                "helios_config_yaml"   : os.environ.get("AMETHYST_HELIOS_YAML", AMETHYST_PATH + "/ancillary/forward_model/helios_rt/cris_gpu.yaml"),
                 # CRIS = Hamming apodized, CRIS_UNAPOD = unapodized (SDR radiances as read by the AMETHYST preprocessor)
                 "helios_instrument"    : os.environ.get("AMETHYST_HELIOS_INSTRUMENT", "CRIS_UNAPOD"),
                 # per AMETHYST process: LBLATM Jacobian processes (CPU; off nadir ~18 CPU-s per Jacobian) and torch
@@ -107,6 +107,10 @@ processor_vars = {
                 # forward model; default 2022 global annual means (NOAA): CH4 1.912, N2O 0.3357
                 "fixed_trace_gases"                    : {"N2O": float(os.environ.get("AMETHYST_N2O", 0.3357)),
                                                           "CH4": float(os.environ.get("AMETHYST_CH4", 1.912))},
+                # constant CFC amounts, same in OSS and HELIOS-RT: AMETHYST_CFC="CCL4:76.4,F11:223.2,F12:495.6" [ppt];
+                # default None = the values built into each model (OSS 100/260/500, HELIOS-RT 110.5/278.3/502.7)
+                "cfc_ppmv"                             : {k.split(":")[0].upper(): float(k.split(":")[1]) * 1e-6
+                                                          for k in os.environ.get("AMETHYST_CFC", "").split(",") if k} or None,
                 # CH4/N2O uncertainty in Se: npz (chan, G) from utilities/scene_runs/trace_gas_error.py, Se += G G'
                 "trace_gas_error_file"                 : os.environ.get("AMETHYST_TG_ERR") or None,
                 "co2_scalar"                           : os.environ.get("AMETHYST_CO2_SCALAR", "1") == "1",   # CO2 retrieved as one uniform offset of the profile
