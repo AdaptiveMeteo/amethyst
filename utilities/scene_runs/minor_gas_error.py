@@ -85,8 +85,8 @@ def oss_run(a):
     h = Hitran(pv["od_file"])
     if pv.get("cfc_ppmv"):
         TG.set_oss_cfc(h, {g: v * (1 + SIGMA[g] if gas == g else 1.0) for g, v in pv["cfc_ppmv"].items()})
-    if gas == "HNO3":                                         # diagnostic: HNO3 removed
-        h.get("molProf")[:, list(h.get("molid")).index(12)] = 0.0
+    if gas == "HNO3":                                         # diagnostic (not in Se): HNO3 doubled; 0 gives NaN in OSS
+        h.get("molProf")[:, list(h.get("molid")).index(12)] *= 2.0
     m = ossFM(Solar(pv["constant_solar_irradiance_file"]), h, imolid=np.array([1, 2, 3, 4, 5, 6]))
     Y = []
     for c in cases:

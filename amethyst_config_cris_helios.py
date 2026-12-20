@@ -69,7 +69,8 @@ processor_vars = {
                 # Instrument
                 "instrument"      : common_vars["instrument"],
                 "noise_file"      : os.environ.get("AMETHYST_NOISE_FILE", AMETHYST_PATH + "/ancillary/instrument/cris_obserr.nc"),
-                "instr_chan_list" : AMETHYST_PATH + "/ancillary/instrument/cris_FSR_chList.dat",
+                # AMETHYST_CHAN_LIST: other channel list (1-based), then also used for the transformed retrieval
+                "instr_chan_list" : os.environ.get("AMETHYST_CHAN_LIST", AMETHYST_PATH + "/ancillary/instrument/cris_FSR_chList.dat"),
 
                 # Forward model — HELIOS-RT
                 "fm_engine"            : "helios",
@@ -134,7 +135,7 @@ processor_vars = {
                 "max_iterations"                  : 80,
 
                 # Transformed Retrieval
-                "tr_chan_list"   : AMETHYST_PATH + "/ancillary/instrument/cris_FSR_chList_tr.dat",
+                "tr_chan_list"   : os.environ.get("AMETHYST_CHAN_LIST", AMETHYST_PATH + "/ancillary/instrument/cris_FSR_chList_tr.dat"),
 
                 # Amethyst Output
                 "output_file"  : "amethyst_output_cris_helios.nc",
