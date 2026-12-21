@@ -370,7 +370,11 @@ class core(object):
                 raise NotConvergentIteration("Non-finite cost")
             return ymy, K, J, mspo
 
-        # current (accepted) state and its forward model
+        # current (accepted) state and its forward model; a model with per-FOV state (HELIOS-RT fixed CFC OD) is told
+        # that a new FOV starts: its first call is the first guess
+        begin_fov = getattr(fm.model, 'begin_fov', None)
+        if begin_fov is not None:
+            begin_fov()
         x_cur = np.copy(xhat)
         ymy_cur, K_cur, J_cur, self.mspo = evaluate(x_cur)
         self.state.fgresiduals = ymy_cur

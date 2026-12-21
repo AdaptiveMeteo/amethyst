@@ -86,6 +86,9 @@ processor_vars = {
                 "helios_torch_threads" : 4,
                 # FOV_angle convention: zenith (at the surface) | satellite (scan angle)
                 "helios_angle_type"    : "zenith",
+                # CFC optical depth fixed per FOV at the first guess (heliosFM cfc_fixed); its error goes in Se with the amount uncertainty
+                # (off here: not tested with IASI)
+                "helios_cfc_fixed"     : os.environ.get("AMETHYST_HELIOS_CFC_FIXED", "0") == "1",
 
                 # Not used by HELIOS-RT but kept for API compatibility
                 "od_file"         : AMETHYST_PATH + "/ancillary/forward_model/iasi_coefficients.nc",

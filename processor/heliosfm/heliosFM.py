@@ -59,7 +59,7 @@ class heliosFM(object):
 
     def __init__(self, bundle_dir, config_yaml, instrument="IASI", wrt=WRT_ALL,
                  jac_workers=8, torch_threads=4, angle_type="zenith", emis_dv=0.5, extra_input_gases=(),
-                 cross_sections=None):
+                 cross_sections=None, cfc_fixed=False):
         """
         bundle_dir  : HELIOS-RT bundle directory, used read-only (a working copy, never the delivered one)
         config_yaml : AMETHYST run YAML for HELIOS-RT (ancillary/forward_model/helios_rt, may use @BUNDLE@); supplies the model atmosphere, the
@@ -73,6 +73,10 @@ class heliosFM(object):
         emis_dv     : spacing [cm-1] of the uniform emissivity table handed to HELIOS-RT
         extra_input_gases: gases (e.g. CH4, N2O) taken from indata['extra_gases'] instead of the YAML source
         cross_sections: {CCL4, F11, F12: ppmv} constant CFC amounts (None: the YAML's, default = the bundle's)
+        cfc_fixed   : True: the CFC (cross-section) optical depth of each FOV is computed once, at the profile of the
+                      first call after begin_fov() (the first guess), and held fixed in every later call of that FOV
+                      (radiances and Jacobians); the error of the fixed value belongs in Se with the amount uncertainty.
+                      False: computed at every call (exact).
 
         The bands computed are the YAML's run.bands; the channels (cwvn, y, xkt) are those of the listed bands,
         in the order lw, mw, sw. Leaving out sw keeps the channel numbers of lw and mw.
@@ -100,6 +104,16 @@ class heliosFM(object):
         self.timing = {}
         self.wants_emis_model = True      # ForwardModel passes indata['emis_model']
         self.compute_jacobians = True     # False: radiances only (xkt, paxkemrf zero)
+        self.cfc_fixed = bool(cfc_fixed)
+        self._cfc_pending = False         # begin_fov() -> the next call computes the fixed CFC optical depth
+        self._cfc_od = None               # {band: (L, K) CFC optical depth of the current FOV on the band's nodes}
+        self.cfc_stats = {"fixed_calls": 0, "exact_calls": 0}
+
+    def begin_fov(self):
+        """a new FOV starts (amethyst_code_main.invert): with cfc_fixed the next call sets its CFC optical depth."""
+        if self.cfc_fixed:
+            self._cfc_pending = True
+            self._cfc_od = None
 
     # ------------------------------------------------------------------
     def _init_model(self):
@@ -138,10 +152,50 @@ class heliosFM(object):
             cfg["atmosphere"]["cross_sections"] = self.cross_sections
         self._cfg = cfg
         self._M = R.HeliosRT(cfg)
+        if self.cfc_fixed:
+            # the bundle stays as delivered: each band's non-line OD (continuum + CFC cross-sections) is wrapped on this
+            # process's model object only; with a fixed CFC OD the bundle runs without CFC amounts and the OD is added
+            for b, B in self._M.FW.bands.items():
+                B.nonline = self._fixed_cfc_nonline(b, B.nonline)
         ch = self._M.ops.inst
         wn = np.concatenate([ch[b, self.instrument]["ch"] for b in self._M.ops.bands])
         if wn.size != self.nchan or np.max(np.abs(wn - self.cwvn)) > 1e-9:
             raise RuntimeError("heliosFM: channel list of the operators differs from the aux files")
+
+    @staticmethod
+    def _no_cfc(lay):
+        lay = dict(lay)
+        lay["xamnt_np"] = np.zeros_like(np.asarray(lay["xamnt_np"], float))
+        return lay
+
+    def _fixed_cfc_nonline(self, band, nonline):
+        """BandFast.nonline(lay) with the FOV's fixed CFC OD: nonline(lay without CFC amounts) + fixed OD, tiled over the
+        stacked copies of the Jacobian pass (E73: Q identical copies of the L layers, one after the other). Exact
+        nonline while no fixed OD is set or if the layer count does not fit."""
+        def f(lay):
+            C = None if self._cfc_od is None else self._cfc_od.get(band)
+            if C is not None:
+                N, L = int(lay["dv"].shape[0]), int(C.shape[0])
+                if N % L == 0:
+                    self.cfc_stats["fixed_calls"] += 1
+                    out = nonline(self._no_cfc(lay))
+                    return out + (C if N == L else C.repeat(N // L, 1))
+            self.cfc_stats["exact_calls"] += 1
+            return nonline(lay)
+        f.__wrapped__ = nonline
+        return f
+
+    def _set_fixed_cfc(self, prof, ang):
+        """the CFC OD of every band at prof: nonline(with CFCs) - nonline(without), on the layers forward() builds."""
+        torch, R, M = self._torch, self._R, self._M
+        od = {}
+        with torch.no_grad():
+            for b, B in M.FW.bands.items():
+                atm = M.layers(prof) if ang == 0.0 else M.layers(prof, b, ang)
+                lay = R.layer_inputs_t(atm, b, M.dev)
+                nl = B.nonline.__wrapped__
+                od[b] = (nl(lay) - nl(self._no_cfc(lay))).detach()
+        self._cfc_od = od
 
     def close(self):
         """shut down this process's Jacobian worker pool (helios_jac_fast.shutdown_pool: non-daemonic spawn processes).
@@ -192,6 +246,9 @@ class heliosFM(object):
         t0 = time.perf_counter()
         prof, nlev = self._profile(indata)
         ang = float(np.asarray(indata["obsang"]).ravel()[0])
+        if self._cfc_pending:
+            self._set_fixed_cfc(prof, ang)
+            self._cfc_pending = False
         tm = {}
         if not self.compute_jacobians:
             with torch.no_grad():

@@ -398,7 +398,8 @@ if __name__ == '__main__':
                        torch_threads = pv.get('helios_torch_threads', 4),
                        angle_type    = pv.get('helios_angle_type', 'zenith'),
                        extra_input_gases = tuple((pv.get('fixed_trace_gases') or {}).keys()),
-                       cross_sections = pv.get('cfc_ppmv'))
+                       cross_sections = pv.get('cfc_ppmv'),
+                       cfc_fixed     = bool(pv.get('helios_cfc_fixed', False)))
     else:
         asolar  = Solar(amethyst_config.processor_vars["constant_solar_irradiance_file"])
         ahitran = Hitran(amethyst_config.processor_vars["od_file"])
