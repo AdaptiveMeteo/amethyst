@@ -341,17 +341,30 @@ class core(object):
             self.gamma = 0.0
         n_fm = 0
 
-        def evaluate(x_full):
-            """forward model at x_full -> (y-F, K selected, J, mspo)"""
+        # Trial points of the LM loop only need the cost: with a model that can skip its Jacobians
+        # (HELIOS-RT: compute_jacobians), trial points are radiance-only calls and the Jacobian is computed
+        # only at accepted points. AMETHYST_LM_RADONLY_TRIAL=0 restores one Jacobian call per evaluation.
+        rad_trial = (hasattr(fm.model, 'compute_jacobians') and not fix_gamma
+                     and os.environ.get('AMETHYST_LM_RADONLY_TRIAL', '1') != '0')
+
+        def evaluate(x_full, jac=True):
+            """forward model at x_full -> (y-F, K selected, J, mspo); jac=False: radiances only, K = None"""
             nonlocal n_fm
             try:
                 [self.cx.sfgrd, self.cx.emrf] = emiss.get(obs, x_full[ems:eme])
             except FloatingPointError:
                 raise NotConvergentIteration("Can not get emissivity: overflow!")
-            fm.compute_forward(x_full)
+            if jac:
+                fm.compute_forward(x_full)
+            else:
+                fm.model.compute_jacobians = False
+                try:
+                    fm.compute_forward(x_full)
+                finally:
+                    fm.model.compute_jacobians = True
             n_fm += 1
             ymy = fm.compute_residuals()
-            K = fm.K[:, jj]
+            K = fm.K[:, jj] if jac else None
             J, mspo = self.compute_cost(ymy, x_full[jj])
             if not np.isfinite(J):
                 raise NotConvergentIteration("Non-finite cost")
@@ -377,8 +390,10 @@ class core(object):
                     # final Gauss-Newton step (gamma = 0), kept only if J does not increase
                     x_fin = np.copy(x_cur)
                     x_fin[jj] = x_cur[jj] + self.limit_step(step_gn)[0]
-                    ymy_f, K_f, J_f, mspo_f = evaluate(x_fin)
+                    ymy_f, K_f, J_f, mspo_f = evaluate(x_fin, jac=not rad_trial)
                     if J_f <= J_cur:
+                        if K_f is None:                                   # Jacobian at the accepted point
+                            ymy_f, K_f, J_f, mspo_f = evaluate(x_fin)
                         x_cur, ymy_cur, K_cur, J_cur, self.mspo = x_fin, ymy_f, K_f, J_f, mspo_f
                     else:
                         ymy_cur, K_cur, J_cur, self.mspo = evaluate(x_cur)   # rare: restore fm at x_cur
@@ -413,8 +428,10 @@ class core(object):
             step, scale = self.limit_step(step)
             x_try = np.copy(x_cur)
             x_try[jj] = x_cur[jj] + step
-            ymy_t, K_t, J_t, mspo_t = evaluate(x_try)
+            ymy_t, K_t, J_t, mspo_t = evaluate(x_try, jac=not rad_trial)
             if fix_gamma or J_t < J_cur:
+                if K_t is None:                                           # Jacobian at the accepted point
+                    ymy_t, K_t, J_t, mspo_t = evaluate(x_try)
                 x_cur, ymy_cur, K_cur, J_cur, self.mspo = x_try, ymy_t, K_t, J_t, mspo_t
                 system = None
                 n_acc += 1
