@@ -1,6 +1,7 @@
 from __future__ import print_function, division
 from netCDF4 import Dataset
 from numpy import exp
+import time
 import traceback
 import sys
 
@@ -121,7 +122,9 @@ def scriba_f(to_write, stop_now, root_file, obsnum, nlev, nem, nselstate,
         rootgrp.sync()
 
         printed = 0
-        while stop_now.empty():
+        while True:
+            # stop flag read before draining: every output put before the stop is written
+            stop = not stop_now.empty()
             while not to_write.empty():
                 get_output = False
                 try:
@@ -188,3 +191,6 @@ def scriba_f(to_write, stop_now, root_file, obsnum, nlev, nem, nselstate,
                     rootgrp.sync()
                     printed += 1
                     progress_bar_queue.put(printed)
+            if stop:
+                break
+            time.sleep(0.05)   # no busy-wait while the queue is empty
