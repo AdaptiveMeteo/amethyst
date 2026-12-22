@@ -459,20 +459,9 @@ class core(object):
         self.fm.K = K_cur
         self.state.fm = fm
 
-        #PaoloA 14112018
-        #self.state.jacobian = self.fm.K
+        # Jacobian at the solution, columns = the selected state elements of this FOV (their number depends on the
+        # emissivity components, land/sea); scriba pads it to the widest FOV. (Was padded here to a hard-coded 249.)
         self.state.jacobian = fm.K
-        target_length = 249
-        axis = 1 
-        pad_size = target_length - fm.K.shape[axis]
-        axis_nb = len(fm.K.shape)
-        
-        if pad_size >=  0:
-            npad = [(0, 0) for x in range(axis_nb)]
-            npad[axis] = (0, pad_size)
-            self.state.jacobian = np.pad(fm.K, pad_width=npad, mode='constant', constant_values=0)
-        else:
-            self.state.jacobian = self.fm.K 
 
         #PaoloA 12112018
         self.state.residuals = self.state.yobs_minus_yhat

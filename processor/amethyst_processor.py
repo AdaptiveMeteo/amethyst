@@ -215,7 +215,7 @@ def invert_process( nlev, proc_num, to_compute, to_write,
                     for k in ('n_iter', 'n_fm', 'cost'):
                         if hasattr(solution, k):
                             output[k] = getattr(solution, k)
-                if 'jacobian' in output_vars:
+                if output_vars.get('jacobian'):
                     output['jacobian'] = solution.jacobian
                 if 'residuals' in output_vars:
                     output['residuals'] = solution.residuals
@@ -223,7 +223,7 @@ def invert_process( nlev, proc_num, to_compute, to_write,
                 if 'fg_residuals' in output_vars and output_vars['fg_residuals']:
                     output['fgresiduals'] = solution.fgresiduals
                 #PaoloA
-                if 'Sa'  in output_vars:
+                if output_vars.get('sa') or output_vars.get('Sa'):     # config key is 'sa' (scriba); 'Sa' accepted
                     output['Sa_ret'] = solution.Sa_ret
                     output['SaInv_ret'] = solution.SaInv_ret
 

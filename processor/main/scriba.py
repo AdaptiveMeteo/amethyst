@@ -1,6 +1,7 @@
 from __future__ import print_function, division
 from netCDF4 import Dataset
 from numpy import exp
+import numpy as np
 import time
 import traceback
 import sys
@@ -115,7 +116,7 @@ def scriba_f(to_write, stop_now, root_file, obsnum, nlev, nem, nselstate,
         #PaoloA
         if output_vars['sn_eigenvalues']:
             DA_Lambda  = rootgrp.createVariable('DA_Lambda', v_tp2, ('obsnum', 'mnel'), fill_value = f_v)
-        if output_vars['sa']:
+        if output_vars.get('sa') or output_vars.get('Sa'):
             Sa_ret = rootgrp.createVariable('Sa_ret',  v_tp2, ('obsnum', 'numselstatevar', 'numselstatevar'), fill_value = f_v)
             SaInv_ret = rootgrp.createVariable('SaInv_ret',  v_tp2, ('obsnum', 'numselstatevar', 'numselstatevar'), fill_value = f_v)
 
@@ -175,15 +176,18 @@ def scriba_f(to_write, stop_now, root_file, obsnum, nlev, nem, nselstate,
                         if output_vars['jacobian']:
                             #PaoloA 14112018
                             #print(" shape {}".format(jacobian[obs-STARTOBS, :, :].shape))
-                            jacobian[obs-STARTOBS, :, :] = sol['jacobian']
+                            _j = np.asarray(sol['jacobian'])      # this FOV's state elements; the rest stays fill
+                            jacobian[obs-STARTOBS, :, :_j.shape[1]] = _j
                         if output_vars['residuals']:
                             residuals[obs-STARTOBS, :] = sol['residuals']
                         #PaoloA 12112018
                         if output_vars['fg_residuals']:
                             fgresiduals[obs-STARTOBS, :] = sol['fgresiduals']
-                        if output_vars['sa']:
-                            Sa_ret[obs-STARTOBS, :, :] = sol['Sa_ret']
-                            SaInv_ret[obs-STARTOBS, :, :] = sol['SaInv_ret']
+                        if output_vars.get('sa') or output_vars.get('Sa'):
+                            _s = np.asarray(sol['Sa_ret'])
+                            Sa_ret[obs-STARTOBS, :_s.shape[0], :_s.shape[1]] = _s
+                            _s = np.asarray(sol['SaInv_ret'])
+                            SaInv_ret[obs-STARTOBS, :_s.shape[0], :_s.shape[1]] = _s
                     except:
                         traceback.print_exc(file=sys.stdout)
                         print('Error writing observation ' + str(obs) + ' into output file!') 
