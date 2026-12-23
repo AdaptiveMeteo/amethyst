@@ -344,3 +344,25 @@ Jacobian blocks agree with finite differences to ≤ 6 %.
 A −2.2 to −2.5σ residual at 1200–1250 cm⁻¹ remains in both models, over sea and land
 alike: common to both models, i.e. observation calibration or gas profile shape.
 Retrieving a free scalar CO2 is not recommended (T/CO2 degeneracy, bias aliasing).
+
+## 2026-12-23: ln q a priori outliers in the UT/LS (Italy CrIS, Alaska CrIS)
+
+The Italy CrIS 2022-07-15 retrievals put a +25 to +60 %RH moist spike at 160 hPa on all the
+sondes checked, in both models. Cause: the a priori. sd(ln q) per level, FOV 2880 (Novara):
+
+| file | outlier levels | sd(ln q) there | neighbouring levels |
+|---|---|---|---|
+| Italy CrIS `apriori.nc` (= `/mnt/galaxy/amethyst/italy/cris/apriori.nc`) | 189-135 hPa, 63-32 hPa | 2.3-6.0, 3.0-5.7 | 0.16-0.61, 0.02-0.24 |
+| Alaska CrIS `apriori.nc` (from `ancillary/atmosphere/arctic_apriori.nc`) | 223-151 hPa | 2.0-4.4 | 0.55-0.96 |
+| Hawaii CrIS `apriori.nc` | none in 10-400 hPa (up to 6.0 above 1 hPa) | – | – |
+
+Every FOV of the Italy and Alaska files has them; `arctic_apriori.nc` itself has sd 2.4-4.5 at
+153-222 hPa, so the defect is upstream. sd 6 allows q to change by e^6 (about 400x) at one sigma.
+The outlier levels correlate weakly with their neighbours (r about 0.2). No other spikes in T, O3,
+or q below 400 hPa (level-to-neighbour ratio > 2.5 or < 0.4, scene-median sd).
+
+`utilities/single_fov/cap_apriori_q.py` replaces sd(ln q) > 1.5 at 10 < p < 400 hPa by ln p
+interpolation between the nearest accepted levels and keeps the correlations (q -> F q F,
+T_q -> T_q F). T, O3 and all other levels are untouched; the joint [T q] matrix stays positive
+definite (min correlation eigenvalue unchanged). Outputs: `apriori_capq.nc` in the Italy and
+Alaska scene folders (11 and 8 levels per FOV changed). Retrievals with these files: not run yet.
