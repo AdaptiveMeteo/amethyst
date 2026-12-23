@@ -377,3 +377,35 @@ land FOVs with a CAMEL cell get ModelFunctionsBias = logit(CAMEL mean) and Model
 (CAMEL sd projected on each PC, fully correlated spectral errors; 0.8-1.3 x the CAMEL sd, <= 0.5 % of the PCA
 eigenvalues), so land emissivity is held close to the atlas. PCs, sea FOVs and 182 coastal land FOVs without a CAMEL
 cell are unchanged. Run as test B (with apriori_capq.nc) in /mnt/miwa/ann/amethyst_retrievals/italy_cris_20220715_camelB.
+
+Test B result (2026-12-23, Italy CrIS, 12 land sondes): land emissivity physical (FOVs < 0.80: OSS 274 -> 15,
+HELIOS-RT 435 -> 27), OSS sea saturation 39 -> 8.9 %, but level T rms vs sondes OSS 1.17 -> 1.47 K, HELIOS-RT
+1.10 -> 1.15 K (lowest level OSS +2 to +5 K at all stations shown). Effects of the two changes not separated.
+
+## 2026-12-23: static a priori rebuilt from sondes (TEST, Italy CrIS)
+
+The Italy `apriori.nc` is one static matrix for all FOVs, a sample covariance of first guess minus sonde
+departures from an unrecorded data set, with missing sonde levels filled with random numbers
+(`generate_apriori_static_cov.py`): ln q sd 2-6 at 135-189 and 32-63 hPa, noisy T correlations (0.17-0.4 between
+neighbours at 100-190 hPa), T-q cross block non-zero up to 1 hPa. The O3 block comes from NOAA ozonesondes
+(Arctic or Hilo only, `generate_ozone_static_from_NOAA.py`). The Italy first guess is WRF (6 or 12 h); its ozone is
+one fixed profile above ~300 hPa.
+
+Rebuilt in `utilities/apriori_static_cov_generator/sonde_gfs/` (no random fill anywhere):
+- `get_gfs.py`: GFS 0.5 deg 6 h and 12 h forecasts (T, q, NOAA open-data bucket, byte ranges), JJA 2021-2023
+  (case days 2022-07-13..17 excluded), cropped to 34-52N 8W-26E; `get_woudc.py`: WOUDC ozonesondes, same box/years.
+- `collect_departures.py`: GFS minus IGRA2 sonde (50 stations, 42,688 departures), on each sonde's own 81 hybrid
+  levels (p = a + b sp fitted on the case fg, error <= 0.7 hPa); also GFS f012 - f006 (NMC) at the same points.
+- `build_cov_hl.py`: mean removed, sonde error subtracted, vertical Hollingsworth-Lonnberg split: correlated
+  fraction alpha and length L fitted per level (alpha exp(-d^2/2L^2) in ln p), Sa = correlated part only,
+  non-stationary Gaussian correlation (positive definite); above the sonde coverage (T 15 hPa, ln q 200 hPa) shapes
+  from NMC scaled to the sondes; ln q sd tapered 150 -> 70 hPa to 0.10 (choice, not measured); minimum T
+  correlation length 0.15 above 300 hPa (choice: fitted 0.08-0.12 at 50-120 hPa); T-q cross only below 200 hPa.
+  Results: sd T 1.74 K at the surface, 0.52 K at 500 hPa, 1.17 K at 160-200 hPa; sd ln q 0.14 near the surface
+  (measured, same for 00/12 UTC and both leads), 0.31-0.36 at 450-700 hPa.
+- `build_o3.py`: same method on WOUDC sonde minus first-guess ln O3 (352 profiles, 6 stations): sd 0.49 at
+  190-230 hPa (current 0.12), 0.16-0.18 at 500-700 hPa, 0.06-0.08 at 10-50 hPa. Mean departure: first guess 1.8x
+  too much ozone at 230-270 hPa, 25-35 % too little near the surface.
+- `o3_fg_from_sondes.py`: TEST fg copy with ozone + smoothed mean sonde departure (`fg_o3sonde.nc`).
+- `write_apriori.py`: writes T, q, T_q (and O3) into an apriori.nc.
+Run as test apv4 (emissivity a priori = original PCA) in /mnt/miwa/ann/amethyst_retrievals/italy_cris_20220715_apv4.
