@@ -366,3 +366,14 @@ interpolation between the nearest accepted levels and keeps the correlations (q 
 T_q -> T_q F). T, O3 and all other levels are untouched; the joint [T q] matrix stays positive
 definite (min correlation eigenvalue unchanged). Outputs: `apriori_capq.nc` in the Italy and
 Alaska scene folders (11 and 8 levels per FOV changed). Retrievals with these files: not run yet.
+
+## 2026-12-23: TEST, land emissivity a priori from CAMEL (Italy CrIS)
+
+The fg.nc land emissivity a priori is one global PCA mean spectrum (orthonormal PCs of logit emissivity,
+ModelCovariance = eigenvalues; implied a priori sd(e) 0.03-0.13). At the Italy land FOVs the CAMEL v3 July
+climatology (RTTOV IR atlas, 0.25 deg) is 0.97-0.98 at 700-1600 cm-1, within 0.24 PC sd of the PCA mean, with
+an inter-annual sd(e) of only 0.001-0.006. `utilities/scene_runs/camel_emis_fg.py` writes a TEST copy of fg.nc:
+land FOVs with a CAMEL cell get ModelFunctionsBias = logit(CAMEL mean) and ModelCovariance[:4] = (PC . sd_logit)^2
+(CAMEL sd projected on each PC, fully correlated spectral errors; 0.8-1.3 x the CAMEL sd, <= 0.5 % of the PCA
+eigenvalues), so land emissivity is held close to the atlas. PCs, sea FOVs and 182 coastal land FOVs without a CAMEL
+cell are unchanged. Run as test B (with apriori_capq.nc) in /mnt/miwa/ann/amethyst_retrievals/italy_cris_20220715_camelB.
