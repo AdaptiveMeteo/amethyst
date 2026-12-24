@@ -90,6 +90,8 @@ processor_vars = {
                 "helios_angle_type"    : "zenith",
                 # CFC optical depth fixed per FOV at the first guess (heliosFM cfc_fixed); its error goes in Se with the amount uncertainty
                 "helios_cfc_fixed"     : os.environ.get("AMETHYST_HELIOS_CFC_FIXED", "1") == "1",   # on since 2026-12-21 (Hawaii CrIS test)
+                # HNO3 (not in the bundle) as a fixed OD per FOV, OSS v3 climatology + LBLRTM cross-sections (heliosfm/hno3_xs.py); TEST, off by default
+                "helios_hno3_fixed"    : os.environ.get("AMETHYST_HELIOS_HNO3_FIXED", "0") == "1",
 
                 # Not used by HELIOS-RT but kept for API compatibility
                 "od_file"         : AMETHYST_PATH + "/ancillary/forward_model/cris_coefficients_oss_v3.nc",
