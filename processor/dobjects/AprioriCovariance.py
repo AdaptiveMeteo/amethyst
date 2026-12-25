@@ -34,6 +34,9 @@ class AprioriCovariance(object):
         self.Tq = self.f.variables['T_q']
         self.O3 = self.f.variables['O3']
         self.co2_std  = co2_std
+        # optional per-FOV skin temperature prior sd [K] (Covariances/skT_std); absent or NaN: eigenfortcov (variance) for every FOV
+        self.skt_var  = (np.ma.filled(self.f.variables['skT_std'][:].astype(np.float64), np.nan) ** 2
+                         if 'skT_std' in self.f.variables else None)
         self.obsnum   = self.T.shape[0]
         self.n_levels = self.T.shape[1]
 
@@ -93,7 +96,10 @@ class AprioriCovariance(object):
 
         Sa[n*0: n*1, n*1: n*2] = self.Tq[obs,:]
         Sa[n*1: n*2, n*0: n*1] = self.Tq[obs,:].T
-        Sa[-eigen - 1, -eigen - 1] = AprioriCovariance.EIGENVALUES_TCOV
+        skt_var = AprioriCovariance.EIGENVALUES_TCOV
+        if self.skt_var is not None and np.isfinite(self.skt_var[obs]):
+            skt_var = self.skt_var[obs]
+        Sa[-eigen - 1, -eigen - 1] = skt_var
         for j in range(1, eigen + 1):
             Sa[-j, -j] = self.emiss_cov[obs, eigen - j]
 
@@ -122,7 +128,7 @@ class AprioriCovariance(object):
             SaInv[self.n_levels*2: self.n_levels*3, self.n_levels*2: self.n_levels*3] = np.eye(self.n_levels, dtype=np.float64) * (1/self.co2_std**2)
             #SaInv[self.n_levels*3: self.n_levels*4, self.n_levels*3: self.n_levels*4] = np.linalg.inv(self.O3[obs,:])   
             SaInv[self.n_levels*3: self.n_levels*4, self.n_levels*3: self.n_levels*4] = np.linalg.inv( Sa[self.n_levels*3: self.n_levels*4, self.n_levels*3: self.n_levels*4] )
-            SaInv[-eigen - 1, -eigen - 1] = 1/AprioriCovariance.EIGENVALUES_TCOV
+            SaInv[-eigen - 1, -eigen - 1] = 1/skt_var
             for j in range(1, eigen + 1):
                 SaInv[-j, -j] = 1/self.emiss_cov[obs, eigen - j]
 
