@@ -399,10 +399,7 @@ if __name__ == '__main__':
                        angle_type    = pv.get('helios_angle_type', 'zenith'),
                        extra_input_gases = tuple((pv.get('fixed_trace_gases') or {}).keys()),
                        cross_sections = pv.get('cfc_ppmv'),
-                       cfc_fixed     = bool(pv.get('helios_cfc_fixed', False)),
-                       hno3_fixed    = bool(pv.get('helios_hno3_fixed', False)),
-                       hno3_climatology = pv.get('helios_hno3_climatology'),
-                       hno3_xsdir    = pv.get('helios_hno3_xsdir'))
+                       cfc_fixed     = bool(pv.get('helios_cfc_fixed', False)))
     else:
         asolar  = Solar(amethyst_config.processor_vars["constant_solar_irradiance_file"])
         ahitran = Hitran(amethyst_config.processor_vars["od_file"])

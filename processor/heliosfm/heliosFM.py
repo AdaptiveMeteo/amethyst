@@ -59,7 +59,7 @@ class heliosFM(object):
 
     def __init__(self, bundle_dir, config_yaml, instrument="IASI", wrt=WRT_ALL,
                  jac_workers=8, torch_threads=4, angle_type="zenith", emis_dv=0.5, extra_input_gases=(),
-                 cross_sections=None, cfc_fixed=False, hno3_fixed=False, hno3_climatology=None, hno3_xsdir=None):
+                 cross_sections=None, cfc_fixed=False):
         """
         bundle_dir  : HELIOS-RT bundle directory, used read-only (a working copy, never the delivered one)
         config_yaml : AMETHYST run YAML for HELIOS-RT (ancillary/forward_model/helios_rt, may use @BUNDLE@); supplies the model atmosphere, the
@@ -77,12 +77,6 @@ class heliosFM(object):
                       first call after begin_fov() (the first guess), and held fixed in every later call of that FOV
                       (radiances and Jacobians); the error of the fixed value belongs in Se with the amount uncertainty.
                       False: computed at every call (exact).
-        hno3_fixed  : True: add HNO3 (not in the bundle: no network, no cross-section) as a fixed optical depth per FOV,
-                      computed like the fixed CFC OD at the first call after begin_fov() (hno3_xs.py: LBLRTM's HNO3
-                      cross-sections, fixed climatology, HELIOS-RT's own layering and view angle) and added to every
-                      band's non-line OD in every later call of that FOV (radiances and Jacobians). False: no HNO3.
-        hno3_climatology, hno3_xsdir: climatology file (hPa, ppmv) and LBLRTM cross-section directory (FSCDXS + xs/);
-                      None: the hno3_xs defaults (OSS v3 climatology, lblrtm_bundle_rad_dvfix/cross-sections).
 
         The bands computed are the YAML's run.bands; the channels (cwvn, y, xkt) are those of the listed bands,
         in the order lw, mw, sw. Leaving out sw keeps the channel numbers of lw and mw.
@@ -114,20 +108,12 @@ class heliosFM(object):
         self._cfc_pending = False         # begin_fov() -> the next call computes the fixed CFC optical depth
         self._cfc_od = None               # {band: (L, K) CFC optical depth of the current FOV on the band's nodes}
         self.cfc_stats = {"fixed_calls": 0, "exact_calls": 0}
-        self.hno3_fixed = bool(hno3_fixed)
-        self.hno3_climatology, self.hno3_xsdir = hno3_climatology, hno3_xsdir
-        self._hno3 = None                 # hno3_xs.HNO3 of this process's model
-        self._hno3_pending = False
-        self._hno3_od = None              # {band: (L, K) HNO3 optical depth of the current FOV on the band's nodes}
 
     def begin_fov(self):
         """a new FOV starts (amethyst_code_main.invert): with cfc_fixed the next call sets its CFC optical depth."""
         if self.cfc_fixed:
             self._cfc_pending = True
             self._cfc_od = None
-        if self.hno3_fixed:
-            self._hno3_pending = True
-            self._hno3_od = None
 
     # ------------------------------------------------------------------
     def _init_model(self):
@@ -166,16 +152,11 @@ class heliosFM(object):
             cfg["atmosphere"]["cross_sections"] = self.cross_sections
         self._cfg = cfg
         self._M = R.HeliosRT(cfg)
-        if self.cfc_fixed or self.hno3_fixed:
+        if self.cfc_fixed:
             # the bundle stays as delivered: each band's non-line OD (continuum + CFC cross-sections) is wrapped on this
-            # process's model object only; with a fixed CFC OD the bundle runs without CFC amounts and the OD is added;
-            # a fixed HNO3 OD is added on top
+            # process's model object only; with a fixed CFC OD the bundle runs without CFC amounts and the OD is added
             for b, B in self._M.FW.bands.items():
                 B.nonline = self._fixed_cfc_nonline(b, B.nonline)
-        if self.hno3_fixed:
-            from heliosfm import hno3_xs as HX
-            kw = {k: v for k, v in (("clim_file", self.hno3_climatology), ("xsdir", self.hno3_xsdir)) if v}
-            self._hno3 = HX.HNO3(self._M, **kw)
         ch = self._M.ops.inst
         wn = np.concatenate([ch[b, self.instrument]["ch"] for b in self._M.ops.bands])
         if wn.size != self.nchan or np.max(np.abs(wn - self.cwvn)) > 1e-9:
@@ -191,24 +172,16 @@ class heliosFM(object):
         """BandFast.nonline(lay) with the FOV's fixed CFC OD: nonline(lay without CFC amounts) + fixed OD, tiled over the
         stacked copies of the Jacobian pass (E73: Q identical copies of the L layers, one after the other). Exact
         nonline while no fixed OD is set or if the layer count does not fit."""
-        def tile(X, N):
-            L = int(X.shape[0])
-            return X if N == L else X.repeat(N // L, 1)
-
         def f(lay):
-            N = int(lay["dv"].shape[0])
             C = None if self._cfc_od is None else self._cfc_od.get(band)
-            Hn = None if self._hno3_od is None else self._hno3_od.get(band)
-            if Hn is not None and N % int(Hn.shape[0]) != 0:
-                raise RuntimeError(f"heliosFM: HNO3 OD has {Hn.shape[0]} layers, the call {N}")
-            if C is not None and N % int(C.shape[0]) == 0:
-                self.cfc_stats["fixed_calls"] += 1
-                out = nonline(self._no_cfc(lay)) + tile(C, N)
-            else:
-                if self.cfc_fixed:
-                    self.cfc_stats["exact_calls"] += 1
-                out = nonline(lay)
-            return out if Hn is None else out + tile(Hn, N)
+            if C is not None:
+                N, L = int(lay["dv"].shape[0]), int(C.shape[0])
+                if N % L == 0:
+                    self.cfc_stats["fixed_calls"] += 1
+                    out = nonline(self._no_cfc(lay))
+                    return out + (C if N == L else C.repeat(N // L, 1))
+            self.cfc_stats["exact_calls"] += 1
+            return nonline(lay)
         f.__wrapped__ = nonline
         return f
 
@@ -276,9 +249,6 @@ class heliosFM(object):
         if self._cfc_pending:
             self._set_fixed_cfc(prof, ang)
             self._cfc_pending = False
-        if self._hno3_pending:
-            self._hno3_od = {b: torch.as_tensor(v, dtype=torch.float64, device=M.dev) for b, v in self._hno3.od(prof, ang).items()}
-            self._hno3_pending = False
         tm = {}
         if not self.compute_jacobians:
             with torch.no_grad():
