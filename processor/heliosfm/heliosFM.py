@@ -59,7 +59,7 @@ class heliosFM(object):
 
     def __init__(self, bundle_dir, config_yaml, instrument="IASI", wrt=WRT_ALL,
                  jac_workers=8, torch_threads=4, angle_type="zenith", emis_dv=0.5, extra_input_gases=(),
-                 cross_sections=None, cfc_fixed=False):
+                 cross_sections=None, cfc_fixed=False, hno3_mode=None, hno3_scale=1.0):
         """
         bundle_dir  : HELIOS-RT bundle directory, used read-only (a working copy, never the delivered one)
         config_yaml : AMETHYST run YAML for HELIOS-RT (ancillary/forward_model/helios_rt, may use @BUNDLE@); supplies the model atmosphere, the
@@ -77,6 +77,10 @@ class heliosFM(object):
                       first call after begin_fov() (the first guess), and held fixed in every later call of that FOV
                       (radiances and Jacobians); the error of the fixed value belongs in Se with the amount uncertainty.
                       False: computed at every call (exact).
+        hno3_mode   : None: the YAML's atmosphere.hno3 (absent = off); 'off' | 'climatology': HELIOS-RT >= 2.0-b4
+                      fixed-climatology HNO3 (precomputed node cross-section tables, data/hno3 of the bundle).
+                      'climatology' on a bundle without data/hno3 is refused (an older bundle would ignore it).
+        hno3_scale  : factor on the HNO3 climatology (atmosphere.hno3.scale)
 
         The bands computed are the YAML's run.bands; the channels (cwvn, y, xkt) are those of the listed bands,
         in the order lw, mw, sw. Leaving out sw keeps the channel numbers of lw and mw.
@@ -108,6 +112,11 @@ class heliosFM(object):
         self._cfc_pending = False         # begin_fov() -> the next call computes the fixed CFC optical depth
         self._cfc_od = None               # {band: (L, K) CFC optical depth of the current FOV on the band's nodes}
         self.cfc_stats = {"fixed_calls": 0, "exact_calls": 0}
+        self.hno3_mode, self.hno3_scale = hno3_mode, float(hno3_scale)
+        if hno3_mode not in (None, "off", "climatology"):
+            raise ValueError(f"heliosFM: hno3_mode {hno3_mode!r}: None | off | climatology")
+        if hno3_mode == "climatology" and not (self.bundle / "data" / "hno3").is_dir():
+            raise ValueError(f"heliosFM: hno3_mode climatology needs a bundle with data/hno3 (2.0-b4 or later): {self.bundle}")
 
     def begin_fov(self):
         """a new FOV starts (amethyst_code_main.invert): with cfc_fixed the next call sets its CFC optical depth."""
@@ -119,6 +128,8 @@ class heliosFM(object):
     def _init_model(self):
         os.environ["HELIOS_NODE_ROOT"] = str(self.bundle / "data" / "nodes")
         os.environ["HELIOS_XSDIR"] = str(self.bundle / "data" / "xs")
+        if (self.bundle / "data" / "hno3").is_dir():                     # 2.0-b4: HNO3 node tables
+            os.environ["HELIOS_HNO3_DIR"] = str(self.bundle / "data" / "hno3")
         code = str(self.bundle / "code" / "lblrtm_permol")
         if code not in sys.path:
             sys.path.insert(0, code)
@@ -150,6 +161,8 @@ class heliosFM(object):
             cfg["atmosphere"]["gases"][g] = "input"
         if self.cross_sections:
             cfg["atmosphere"]["cross_sections"] = self.cross_sections
+        if self.hno3_mode is not None:
+            cfg["atmosphere"]["hno3"] = dict(cfg["atmosphere"].get("hno3") or {}, mode=self.hno3_mode, scale=self.hno3_scale)
         self._cfg = cfg
         self._M = R.HeliosRT(cfg)
         if self.cfc_fixed:

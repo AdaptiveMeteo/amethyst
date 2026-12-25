@@ -89,6 +89,9 @@ processor_vars = {
                 # CFC optical depth fixed per FOV at the first guess (heliosFM cfc_fixed); its error goes in Se with the amount uncertainty
                 # (off here: not tested with IASI)
                 "helios_cfc_fixed"     : os.environ.get("AMETHYST_HELIOS_CFC_FIXED", "0") == "1",
+                # HNO3 (HELIOS-RT >= 2.0-b4, fixed climatology from node tables): None = the YAML's (off), "off" | "climatology"
+                "helios_hno3_mode"     : os.environ.get("AMETHYST_HELIOS_HNO3") or None,
+                "helios_hno3_scale"    : float(os.environ.get("AMETHYST_HELIOS_HNO3_SCALE", "1.0")),
 
                 # Not used by HELIOS-RT but kept for API compatibility
                 "od_file"         : AMETHYST_PATH + "/ancillary/forward_model/iasi_coefficients.nc",

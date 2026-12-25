@@ -24,6 +24,10 @@ import numpy as np
 
 # prior sd of each fixed gas: CO2 ppmv (uniform), the others relative (whole profile)
 SIGMA = {"CO2": 4.0, "CH4": 0.03, "N2O": 0.015, "NO2": 1.0, "CCL4": 0.05, "F11": 0.05, "F12": 0.05}
+# HNO3 (a fixed climatology in OSS and in HELIOS-RT >= 2.0-b4): relative sd of the whole profile, from AMETHYST_HNO3_SIGMA
+# (e.g. derived from CAMS EAC4 nitric acid); unset: HNO3 is not in Se (OSS sens then keeps the old diagnostic, HNO3 x2)
+if os.environ.get("AMETHYST_HNO3_SIGMA"):
+    SIGMA["HNO3"] = float(os.environ["AMETHYST_HNO3_SIGMA"])
 CFC = ("CCL4", "F11", "F12")
 REPO = Path(__file__).resolve().parents[2]
 
@@ -85,8 +89,9 @@ def oss_run(a):
     h = Hitran(pv["od_file"])
     if pv.get("cfc_ppmv"):
         TG.set_oss_cfc(h, {g: v * (1 + SIGMA[g] if gas == g else 1.0) for g, v in pv["cfc_ppmv"].items()})
-    if gas == "HNO3":                                         # diagnostic (not in Se): HNO3 doubled; 0 gives NaN in OSS
-        h.get("molProf")[:, list(h.get("molid")).index(12)] *= 2.0
+    if gas == "HNO3":                                         # in Se: x (1 + sd); without AMETHYST_HNO3_SIGMA the old
+        f = 1.0 + SIGMA["HNO3"] if "HNO3" in SIGMA else 2.0  # diagnostic (HNO3 doubled); 0 gives NaN in OSS
+        h.get("molProf")[:, list(h.get("molid")).index(12)] *= f
     m = ossFM(Solar(pv["constant_solar_irradiance_file"]), h, imolid=np.array([1, 2, 3, 4, 5, 6]))
     Y = []
     for c in cases:
@@ -101,8 +106,11 @@ def helios_run(pv, cases, gases):
     from heliosfm.heliosFM import heliosFM
     m = heliosFM(bundle_dir=pv["helios_bundle_dir"], config_yaml=pv["helios_config_yaml"], instrument=pv["helios_instrument"],
                  wrt=["temperature"], jac_workers=1, torch_threads=4, angle_type=pv["helios_angle_type"],
-                 extra_input_gases=tuple(pv["fixed_trace_gases"]), cross_sections=pv.get("cfc_ppmv"))
+                 extra_input_gases=tuple(pv["fixed_trace_gases"]), cross_sections=pv.get("cfc_ppmv"),
+                 hno3_mode=pv.get("helios_hno3_mode"), hno3_scale=float(pv.get("helios_hno3_scale", 1.0)))
     m._init_model()
+    if "HNO3" in gases and getattr(m._M, "hno3", None) is None:
+        raise SystemExit("HNO3 in SIGMA but HELIOS-RT runs without HNO3 (bundle >= 2.0-b4 and helios_hno3_mode climatology)")
     import lblrtm_atm as LA
     Y = {g: [] for g in gases}
     for i, c in enumerate(cases):
@@ -112,8 +120,15 @@ def helios_run(pv, cases, gases):
             pr["gases"] = dict(pr["gases"], NO2=(no2 * (1 + SIGMA["NO2"] if g == "NO2" else 1.0), "ppmv"))
             if g in CFC:
                 pr["xs"] = dict(pr["xs"], **{g: pr["xs"][g] * (1 + SIGMA[g])})
-            with torch.no_grad():
-                Y[g].append(m._M.forward(pr, angle=c["ang"])["instrument"][m.instrument].cpu().numpy().astype(float))
+            if g == "HNO3":                                   # the climatology of the node tables x (1 + sd)
+                q0 = m._M.hno3.clim_q
+                m._M.hno3.clim_q = q0 * (1 + SIGMA["HNO3"])
+            try:
+                with torch.no_grad():
+                    Y[g].append(m._M.forward(pr, angle=c["ang"])["instrument"][m.instrument].cpu().numpy().astype(float))
+            finally:
+                if g == "HNO3":
+                    m._M.hno3.clim_q = q0
         if i % 20 == 0:
             print(f"FOV {i + 1}/{len(cases)}", flush=True)
     m.close()
@@ -127,7 +142,7 @@ def sens(config, scene, grid, out):
     if pv.get("fm_engine") == "helios":
         Y = helios_run(pv, cases, [None] + list(SIGMA))
     else:
-        gases = [None] + [g for g in SIGMA if g != "NO2"] + ["HNO3"]
+        gases = [None] + [g for g in SIGMA if g not in ("NO2", "HNO3")] + ["HNO3"]
         with mp.get_context("spawn").Pool(len(gases), initializer=setup, initargs=(config,)) as pool:
             Y = dict(zip(gases, pool.map(oss_run, [(pv, cases, g) for g in gases], chunksize=1)))
     r = dict(fov=np.array([c["fov"] for c in cases]), y=Y[None], d={g: Y[g] - Y[None] for g in Y if g})
@@ -140,9 +155,11 @@ def build(scene, chlist, noisefile, sfile, out, extra):
     chan = np.loadtxt(chlist, dtype=int) - 1
     r = np.load(sfile, allow_pickle=True).item()
     d = {g: v[:, chan] for g, v in r["d"].items() if g in SIGMA}
+    fm = {}                                 # forward-model error terms (not gases): NAME=FILE with d[NAME] (n, nchan)
     for e in extra:
         g, f = e.split("=")
-        d[g] = np.load(f, allow_pickle=True).item()["d"][g][:, chan]
+        x = np.load(f, allow_pickle=True).item()["d"][g][:, chan]
+        (d if g in SIGMA else fm)[g] = x
     if set(d) != set(SIGMA):
         raise SystemExit(f"missing gases: {set(SIGMA) - set(d)}")
     S = np.asarray(nc.Dataset(noisefile)["obs_err"][:], float)[np.ix_(chan, chan)]
@@ -159,7 +176,11 @@ def build(scene, chlist, noisefile, sfile, out, extra):
         x = x[np.all(np.isfinite(x), 1)]
         cols.append(x.T / np.sqrt(len(x)))
         show(g, np.sqrt((cols[-1] ** 2).sum(1)) / sd)
-    if "HNO3" in r["d"]:
+    for g, x in fm.items():                 # S_g = mean_i(e_i e_i') over the given cases
+        x = x[np.all(np.isfinite(x), 1)]
+        cols.append(x.T / np.sqrt(len(x)))
+        show(g, np.sqrt((cols[-1] ** 2).sum(1)) / sd)
+    if "HNO3" in r["d"] and "HNO3" not in SIGMA:
         show("(HNO3)", np.sqrt(np.mean(r["d"]["HNO3"][:, chan] ** 2, 0)) / sd)
     A = np.concatenate(cols, 1)
     U, s, _ = np.linalg.svd(A, full_matrices=False)
@@ -171,7 +192,8 @@ def build(scene, chlist, noisefile, sfile, out, extra):
     print(f"Se / noise: diagonal min {np.min(np.sqrt(np.diag(Se)) / sd):.4f}, smallest eigenvalue {ev:.5f}; rank of G {k}")
     if ev < 0.9999:
         raise SystemExit("Se below the noise")
-    np.savez(out, chan=chan, G=G, note=np.array("1 sd: " + ", ".join(f"{g} {v}" for g, v in SIGMA.items())))
+    np.savez(out, chan=chan, G=G, note=np.array("1 sd: " + ", ".join(f"{g} {v}" for g, v in SIGMA.items())
+                                               + "".join(f"; + {g} (forward-model term, {len(x)} cases)" for g, x in fm.items())))
     print("written", out)
 
 

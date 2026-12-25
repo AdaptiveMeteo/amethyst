@@ -16,7 +16,7 @@ AMETHYST_PATH = os.path.dirname(os.path.realpath(__file__))
 # HELIOS-RT 2.0-b3 bundle (iasi_cris): a working copy of the delivered bundle
 # (/mnt/miwa/ann/helios_bundle/deliver_b3/helios_rt_iasi_cris, MANIFEST.md5 checked);
 # used read-only; needs torch: run the processor from the ann env.
-HELIOS_BUNDLE = "/mnt/miwa/ann/amethyst_helios/helios_rt_iasi_cris_b3"
+HELIOS_BUNDLE = os.environ.get("AMETHYST_HELIOS_BUNDLE", "/mnt/miwa/ann/amethyst_helios/helios_rt_iasi_cris_b3")
 
 ### COMMON
 common_vars = {
@@ -90,6 +90,9 @@ processor_vars = {
                 "helios_angle_type"    : "zenith",
                 # CFC optical depth fixed per FOV at the first guess (heliosFM cfc_fixed); its error goes in Se with the amount uncertainty
                 "helios_cfc_fixed"     : os.environ.get("AMETHYST_HELIOS_CFC_FIXED", "1") == "1",   # on since 2026-12-21 (Hawaii CrIS test)
+                # HNO3 (HELIOS-RT >= 2.0-b4, fixed climatology from node tables): None = the YAML's (off), "off" | "climatology"
+                "helios_hno3_mode"     : os.environ.get("AMETHYST_HELIOS_HNO3") or None,
+                "helios_hno3_scale"    : float(os.environ.get("AMETHYST_HELIOS_HNO3_SCALE", "1.0")),
 
                 # Not used by HELIOS-RT but kept for API compatibility
                 "od_file"         : AMETHYST_PATH + "/ancillary/forward_model/cris_coefficients_oss_v3.nc",
